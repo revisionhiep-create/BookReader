@@ -1,11 +1,14 @@
 {
   "name": "bookreader",
   "private": true,
-  "version": "1.2.1",
+  "version": "1.2.2",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "verify:frontend": "npm run build && npm test",
     "preview": "vite preview",
     "preview:android": "vite --open /android/preview/index.html",
     "tauri": "tauri"
@@ -17,7 +20,9 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.6",
+    "jsdom": "^29.1.1",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8"
+    "vite": "^8.3.8",
+    "vitest": "^5.1.2"
   }
 }

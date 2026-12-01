@@ -15,5 +15,5 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "android/ui", "android/preview"]
+  "include": ["src", "android/ui", "android/preview", "tests"]
 }

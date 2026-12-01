@@ -21,8 +21,9 @@ else
   FEATURES="qwen-accelerate,ptts-accelerate"
 fi
 
-echo "==> 1. Verifying frontend TypeScript & Vite build"
+echo "==> 1. Verifying frontend TypeScript, Vite build, and Vitest suite"
 npm run build
+npm test
 
 echo "==> 2. Running full Rust unit test suite for $TARGET ($FEATURES)"
 cargo test --release --manifest-path src-tauri/Cargo.toml --target "$TARGET" --features "$FEATURES"
