@@ -10,7 +10,7 @@ use crate::paths::AppPaths;
 use crate::storage::{Storage, now_unix_secs};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tauri::http::{Request, Response, StatusCode, header};
 use zip::ZipArchive;
 
@@ -91,6 +91,7 @@ where
         pdf_header_ignore_pct: settings.default_pdf_header_ignore_pct,
         pdf_footer_ignore_pct: settings.default_pdf_footer_ignore_pct,
         bookmarks: Vec::new(),
+        cover_filename: None,
     };
 
     // For EPUB/DOCX/TXT, parse immediately to populate metadata (title, sentence & word counts)
@@ -103,7 +104,48 @@ where
         book.title = fallback_title;
     }
 
+    extract_and_cache_book_cover(&mut book, storage.paths());
+
     storage.upsert_book(book)
+}
+
+/// Extracts and caches an embedded cover image into `BookReader_Data/covers/` if not already cached.
+pub fn extract_and_cache_book_cover(book: &mut BookMeta, paths: &AppPaths) -> Option<PathBuf> {
+    if let Some(ref existing) = book.cover_filename
+        && let Ok(existing_path) = paths.cover_path(existing)
+        && fs::metadata(&existing_path)
+            .map(|m| m.is_file() && m.len() > 0)
+            .unwrap_or(false)
+    {
+        return Some(existing_path);
+    }
+
+    if book.format != BookFormat::Epub {
+        return None;
+    }
+
+    let book_file = paths.book_path(&book.stored_filename).ok()?;
+    let (bytes, ext) = epub::extract_epub_cover(&book_file)?;
+    let cover_filename = format!("{}.{ext}", book.id);
+    let dest = paths.cover_path(&cover_filename).ok()?;
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).ok()?;
+    }
+
+    let tmp = dest.with_file_name(format!("{cover_filename}.{}.tmp", uuid::Uuid::new_v4()));
+    if fs::write(&tmp, &bytes).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return None;
+    }
+    if fs::rename(&tmp, &dest).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return None;
+    }
+
+    book.cover_filename = Some(cover_filename);
+    Some(dest)
 }
 
 /// Copies an external book into `BookReader_Data/books/` and registers it in `library.json`.
@@ -526,6 +568,149 @@ mod tests {
             handle_media_request(&paths, &storage, &missing_req).status(),
             StatusCode::NOT_FOUND
         );
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn write_test_epub(path: &Path, opf_xml: &str, files: &[(&str, &[u8])]) {
+        let f = File::create(path).unwrap();
+        let mut zw = zip::ZipWriter::new(f);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(opf_xml.as_bytes()).unwrap();
+        for (name, bytes) in files {
+            zw.start_file(*name, opts).unwrap();
+            zw.write_all(bytes).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+
+    #[test]
+    fn extracts_and_caches_epub_covers_across_formats_and_fallbacks() {
+        let root =
+            std::env::temp_dir().join(format!("bookreader_cover_test_{}", uuid::Uuid::new_v4()));
+        let paths = AppPaths::from_roots(root.join("appdata"), root.join("data")).unwrap();
+        let storage = Storage::load(paths.clone()).unwrap();
+
+        let png_bytes = b"\x89PNG\r\n\x1a\nFAKEPNGDATA";
+        let jpg_bytes = b"\xFF\xD8\xFF\xE0FAKEJPGDATA";
+        let gif_bytes = b"GIF89aFAKEGIF";
+        let webp_bytes = b"RIFF\x10\x00\x00\x00WEBPVP8 ";
+
+        // 1. EPUB 3 properties="cover-image" + import caching + lazy upgrade extraction
+        let epub3 = root.join("epub3.epub");
+        write_test_epub(
+            &epub3,
+            r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/opf/3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>EPUB3</dc:title></metadata><manifest><item id="ci" href="Images/Cover Image.png" media-type="image/png" properties="cover-image"/><item id="c1" href="Text/c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+            &[
+                ("OEBPS/Images/Cover Image.png", png_bytes),
+                (
+                    "OEBPS/Text/c1.xhtml",
+                    br#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello.</p></body></html>"#,
+                ),
+            ],
+        );
+        let (bytes3, ext3) = epub::extract_epub_cover(&epub3).unwrap();
+        assert_eq!(ext3, "png");
+        assert_eq!(bytes3, png_bytes);
+
+        let mut imported = import_book(&epub3, &storage).unwrap();
+        let cover_fname = imported.cover_filename.clone().unwrap();
+        let cached_path = paths.cover_path(&cover_fname).unwrap();
+        assert!(cached_path.is_file());
+        assert_eq!(fs::read(&cached_path).unwrap(), png_bytes);
+
+        // Simulate a book imported before cover extraction existed (cover_filename = None)
+        fs::remove_file(&cached_path).unwrap();
+        imported.cover_filename = None;
+        let lazy_path = extract_and_cache_book_cover(&mut imported, &paths).unwrap();
+        assert_eq!(imported.cover_filename.as_deref(), Some(cover_fname.as_str()));
+        assert_eq!(fs::read(&lazy_path).unwrap(), png_bytes);
+
+        // 2. EPUB 2 <meta name="cover" content="cover-id"/>
+        let epub2_meta = root.join("epub2_meta.epub");
+        write_test_epub(
+            &epub2_meta,
+            r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>EPUB2</dc:title><meta name="cover" content="cover-art"/></metadata><manifest><item id="cover-art" href="cover.jpg" media-type="image/jpeg"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+            &[(
+                "OEBPS/cover.jpg",
+                jpg_bytes,
+            )],
+        );
+        let (bytes2, ext2) = epub::extract_epub_cover(&epub2_meta).unwrap();
+        assert_eq!(ext2, "jpg");
+        assert_eq!(bytes2, jpg_bytes);
+
+        // 3. EPUB 2 <meta name="cover"> pointing to XHTML wrapper with SVG <image xlink:href="..."/>
+        let epub2_svg = root.join("epub2_svg.epub");
+        write_test_epub(
+            &epub2_svg,
+            r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/opf"><metadata><meta name="cover" content="cover-page"/></metadata><manifest><item id="cover-page" href="titlepage.xhtml" media-type="application/xhtml+xml"/><item id="img1" href="art.gif" media-type="image/gif"/></manifest><spine><itemref idref="cover-page"/></spine></package>"#,
+            &[
+                (
+                    "OEBPS/titlepage.xhtml",
+                    br#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body xmlns:xlink="http://www.w3.org/1999/xlink"><svg><image xlink:href="art.gif"/></svg></body></html>"#,
+                ),
+                ("OEBPS/art.gif", gif_bytes),
+            ],
+        );
+        let (bytes_svg, ext_svg) = epub::extract_epub_cover(&epub2_svg).unwrap();
+        assert_eq!(ext_svg, "gif");
+        assert_eq!(bytes_svg, gif_bytes);
+
+        // 4. EPUB 2 <guide><reference type="cover" href="..."/>
+        let epub_guide = root.join("epub_guide.epub");
+        write_test_epub(
+            &epub_guide,
+            r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/opf"><metadata/><manifest><item id="c1" href="p1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine><guide><reference type="cover" href="p1.xhtml"/></guide></package>"#,
+            &[
+                (
+                    "OEBPS/p1.xhtml",
+                    br#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><img src="pic.png"/></body></html>"#,
+                ),
+                ("OEBPS/pic.png", png_bytes),
+            ],
+        );
+        let (bytes_guide, ext_guide) = epub::extract_epub_cover(&epub_guide).unwrap();
+        assert_eq!(ext_guide, "png");
+        assert_eq!(bytes_guide, png_bytes);
+
+        // 5. First-spine cover page fallback (WebP)
+        let epub_spine = root.join("epub_spine.epub");
+        write_test_epub(
+            &epub_spine,
+            r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/opf"><metadata/><manifest><item id="p1" href="front.xhtml" media-type="application/xhtml+xml"/><item id="im" href="hero.webp" media-type="image/webp"/></manifest><spine><itemref idref="p1"/></spine></package>"#,
+            &[
+                (
+                    "OEBPS/front.xhtml",
+                    br#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><img src="hero.webp"/></body></html>"#,
+                ),
+                ("OEBPS/hero.webp", webp_bytes),
+            ],
+        );
+        let (bytes_spine, ext_spine) = epub::extract_epub_cover(&epub_spine).unwrap();
+        assert_eq!(ext_spine, "webp");
+        assert_eq!(bytes_spine, webp_bytes);
+
+        // 6. Corrupt / non-raster bytes rejected cleanly, and no-cover EPUB returns None
+        let epub_none = root.join("epub_none.epub");
+        write_test_epub(
+            &epub_none,
+            r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/opf"><metadata><meta name="cover" content="bad"/></metadata><manifest><item id="bad" href="bad.png" media-type="image/png"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+            &[
+                ("OEBPS/bad.png", b"NOT_AN_IMAGE_AT_ALL"),
+                (
+                    "OEBPS/c1.xhtml",
+                    br#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>A long body chapter without any cover artwork inside this paragraph so it is skipped.</p><p>More text here to exceed 120 characters comfortably across the chapter.</p></body></html>"#,
+                ),
+            ],
+        );
+        assert!(epub::extract_epub_cover(&epub_none).is_none());
 
         let _ = fs::remove_dir_all(root);
     }

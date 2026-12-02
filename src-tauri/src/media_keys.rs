@@ -3,40 +3,116 @@
 use crate::tts::TtsController;
 #[cfg(not(target_os = "android"))]
 use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, PlatformConfig};
+use std::path::Path;
+#[cfg(not(target_os = "android"))]
+use std::path::PathBuf;
+use std::sync::Arc;
 #[cfg(not(target_os = "android"))]
 use std::sync::Mutex;
 #[cfg(target_os = "android")]
 use std::sync::OnceLock;
-use std::sync::Arc;
 use tauri::AppHandle;
 #[cfg(target_os = "windows")]
 use tauri::Manager;
 
+/// Track title and optional local cover image path published to OS media controls.
+pub struct MediaTrackMeta<'a> {
+    pub title: &'a str,
+    pub cover_path: Option<&'a Path>,
+}
+
+/// Formats a local cover image path into the exact `file://` URL format expected by `souvlaki`
+/// on Windows (`file://C:\path\to\cover.jpg`) vs macOS/Linux (`file:///path/with%20spaces/cover.jpg`).
+#[cfg_attr(target_os = "android", allow(dead_code))]
+pub(crate) fn format_souvlaki_cover_url(path: &Path, is_windows: bool) -> Option<String> {
+    let raw = path.to_str()?;
+    if raw.trim().is_empty() {
+        return None;
+    }
+    if is_windows {
+        let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{unc}")
+        } else {
+            raw.strip_prefix(r"\\?\").unwrap_or(raw).to_string()
+        };
+        let normalized = stripped.replace('/', "\\");
+        Some(format!("file://{normalized}"))
+    } else {
+        let slash_path = raw.replace('\\', "/");
+        let abs = if slash_path.starts_with('/') {
+            slash_path
+        } else {
+            format!("/{slash_path}")
+        };
+        let mut encoded = String::with_capacity(abs.len() + 16);
+        for &b in abs.as_bytes() {
+            if b == b'/' || b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+                encoded.push(b as char);
+            } else {
+                encoded.push_str(&format!("%{b:02X}"));
+            }
+        }
+        Some(format!("file://{encoded}"))
+    }
+}
+
 #[cfg(not(target_os = "android"))]
 pub struct MediaKeysBridge {
     controls: Mutex<Option<MediaControls>>,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    covers_dir: PathBuf,
+    had_cover: Mutex<bool>,
 }
 
 #[cfg(not(target_os = "android"))]
 impl MediaKeysBridge {
-    pub fn init(app: &AppHandle, tts: Arc<TtsController>) -> Self {
+    pub fn init(app: &AppHandle, tts: Arc<TtsController>, covers_dir: PathBuf) -> Self {
         let controls = create_controls(app, tts);
         Self {
             controls: Mutex::new(controls),
+            covers_dir,
+            had_cover: Mutex::new(false),
         }
     }
 
-    pub fn update_status(&self, title: Option<&str>, playing: bool, paused: bool) {
+    pub fn update_status(&self, meta: Option<MediaTrackMeta<'_>>, playing: bool, paused: bool) {
         let mut guard = self.controls.lock().unwrap_or_else(|e| e.into_inner());
         let Some(ctrl) = guard.as_mut() else {
             return;
         };
-        if let Some(t) = title {
-            let _ = ctrl.set_metadata(MediaMetadata {
-                title: Some(t),
+        if let Some(m) = meta {
+            let mut had_cover = self.had_cover.lock().unwrap_or_else(|e| e.into_inner());
+            let effective_cover: Option<PathBuf> = if let Some(p) = m.cover_path
+                && p.is_file()
+            {
+                *had_cover = true;
+                Some(p.to_path_buf())
+            } else {
+                let was_set = *had_cover;
+                *had_cover = false;
+                if was_set {
+                    windows_fallback_cover_path(&self.covers_dir)
+                } else {
+                    None
+                }
+            };
+
+            let cover_url = effective_cover
+                .as_deref()
+                .and_then(|p| format_souvlaki_cover_url(p, cfg!(target_os = "windows")));
+            let res = ctrl.set_metadata(MediaMetadata {
+                title: Some(m.title),
                 artist: Some("BookReader — Phonon 31M"),
+                cover_url: cover_url.as_deref(),
                 ..Default::default()
             });
+            if res.is_err() && cover_url.is_some() {
+                let _ = ctrl.set_metadata(MediaMetadata {
+                    title: Some(m.title),
+                    artist: Some("BookReader — Phonon 31M"),
+                    ..Default::default()
+                });
+            }
         }
         let playback = if playing {
             MediaPlayback::Playing { progress: None }
@@ -47,6 +123,22 @@ impl MediaKeysBridge {
         };
         let _ = ctrl.set_playback(playback);
     }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_fallback_cover_path(covers_dir: &Path) -> Option<PathBuf> {
+    const DEFAULT_COVER_PNG: &[u8] = include_bytes!("../icons/128x128.png");
+    let path = covers_dir.join("_bookreader_default_cover.png");
+    if !path.is_file() {
+        let _ = std::fs::create_dir_all(covers_dir);
+        std::fs::write(&path, DEFAULT_COVER_PNG).ok()?;
+    }
+    Some(path)
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "android")))]
+fn windows_fallback_cover_path(_covers_dir: &Path) -> Option<PathBuf> {
+    None
 }
 
 #[cfg(not(target_os = "android"))]
@@ -96,6 +188,9 @@ static ANDROID_TTS: OnceLock<Arc<TtsController>> = OnceLock::new();
 static ANDROID_LAST_TITLE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 #[cfg(target_os = "android")]
+static ANDROID_LAST_COVER_PATH: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "android")]
 static ANDROID_APP_FOREGROUND: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
 
@@ -108,24 +203,37 @@ pub struct MediaKeysBridge;
 
 #[cfg(target_os = "android")]
 impl MediaKeysBridge {
-    pub fn init(_app: &AppHandle, tts: Arc<TtsController>) -> Self {
+    pub fn init(_app: &AppHandle, tts: Arc<TtsController>, _covers_dir: std::path::PathBuf) -> Self {
         let _ = ANDROID_TTS.set(tts);
         Self
     }
 
-    pub fn update_status(&self, title: Option<&str>, playing: bool, paused: bool) {
-        let resolved_title = {
-            let mut guard = ANDROID_LAST_TITLE.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(t) = title {
-                *guard = t.to_string();
+    pub fn update_status(&self, meta: Option<MediaTrackMeta<'_>>, playing: bool, paused: bool) {
+        let (resolved_title, resolved_cover) = {
+            let mut title_guard = ANDROID_LAST_TITLE.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cover_guard = ANDROID_LAST_COVER_PATH
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(m) = meta {
+                *title_guard = m.title.to_string();
+                *cover_guard = m
+                    .cover_path
+                    .and_then(|p| p.to_str())
+                    .map(str::to_string);
             }
-            if guard.is_empty() {
+            let title = if title_guard.is_empty() {
                 "BookReader".to_string()
             } else {
-                guard.clone()
-            }
+                title_guard.clone()
+            };
+            (title, cover_guard.clone())
         };
-        android_jni::notify_playback_state(&resolved_title, playing, paused);
+        android_jni::notify_playback_state(
+            &resolved_title,
+            resolved_cover.as_deref(),
+            playing,
+            paused,
+        );
     }
 }
 
@@ -220,6 +328,52 @@ mod android_jni {
         Ok(PathBuf::from(out_path))
     }
 
+    pub fn write_file_to_content_uri(src_path: &Path, uri: &str) -> Result<u64, String> {
+        let vm = JVM
+            .get()
+            .ok_or_else(|| "Android JVM not yet bound to MainActivity".to_string())?;
+        let cls_ref = MAIN_ACTIVITY_CLASS
+            .get()
+            .ok_or_else(|| "Android MainActivity class reference not yet bound".to_string())?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|e| format!("Failed attaching JNI thread: {e}"))?;
+
+        let local_cls_obj = env
+            .new_local_ref(cls_ref.as_obj())
+            .map_err(|e| format!("Failed creating MainActivity local ref: {e}"))?;
+        let cls = JClass::from(local_cls_obj);
+
+        let src_str = src_path.to_string_lossy();
+        let jsrc = env
+            .new_string(src_str.as_ref())
+            .map_err(|e| format!("Failed creating source JNI string: {e}"))?;
+        let juri = env
+            .new_string(uri)
+            .map_err(|e| format!("Failed creating URI JNI string: {e}"))?;
+        let jsrc_obj = JObject::from(jsrc);
+        let juri_obj = JObject::from(juri);
+
+        let call_res = env.call_static_method(
+            cls,
+            "writeFileToContentUri",
+            "(Ljava/lang/String;Ljava/lang/String;)J",
+            &[JValue::Object(&jsrc_obj), JValue::Object(&juri_obj)],
+        );
+
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_describe();
+            let _ = env.exception_clear();
+            return Err("Android ContentResolver failed writing to the selected destination".to_string());
+        }
+
+        let val = call_res.map_err(|e| format!("JNI writeFileToContentUri failed: {e}"))?;
+        let bytes = val
+            .j()
+            .map_err(|e| format!("Unexpected JNI return type: {e}"))?;
+        Ok(u64::try_from(bytes).unwrap_or(0))
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_bookreader_android_BookReaderPlaybackService_nativeBindJvm(
         env: JNIEnv,
@@ -302,7 +456,7 @@ mod android_jni {
         }
     }
 
-    pub fn notify_playback_state(title: &str, playing: bool, paused: bool) {
+    pub fn notify_playback_state(title: &str, cover_path: Option<&str>, playing: bool, paused: bool) {
         let Some(vm) = JVM.get() else {
             return;
         };
@@ -315,12 +469,16 @@ mod android_jni {
         let Ok(jtitle) = env.new_string(title) else {
             return;
         };
+        let Ok(jcover) = env.new_string(cover_path.unwrap_or("")) else {
+            return;
+        };
         let _ = env.call_static_method(
             cls,
             "updatePlaybackStateFromNative",
-            "(Ljava/lang/String;ZZ)V",
+            "(Ljava/lang/String;Ljava/lang/String;ZZ)V",
             &[
                 JValue::Object(&JObject::from(jtitle)),
+                JValue::Object(&JObject::from(jcover)),
                 JValue::Bool(u8::from(playing)),
                 JValue::Bool(u8::from(paused)),
             ],
@@ -354,15 +512,19 @@ mod android_jni {
 
 #[cfg(target_os = "android")]
 pub fn sync_android_playback_status(playing: bool, paused: bool) {
-    let title = {
-        let guard = ANDROID_LAST_TITLE.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.is_empty() {
+    let (title, cover_path) = {
+        let title_guard = ANDROID_LAST_TITLE.lock().unwrap_or_else(|e| e.into_inner());
+        let cover_guard = ANDROID_LAST_COVER_PATH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let title = if title_guard.is_empty() {
             "BookReader".to_string()
         } else {
-            guard.clone()
-        }
+            title_guard.clone()
+        };
+        (title, cover_guard.clone())
     };
-    android_jni::notify_playback_state(&title, playing, paused);
+    android_jni::notify_playback_state(&title, cover_path.as_deref(), playing, paused);
 }
 
 #[cfg(target_os = "android")]
@@ -373,6 +535,11 @@ pub fn set_android_wake_lock(hold: bool) {
 #[cfg(target_os = "android")]
 pub fn copy_android_content_uri(uri: &str, dest_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
     android_jni::copy_content_uri_to_cache(uri, dest_dir)
+}
+
+#[cfg(target_os = "android")]
+pub fn write_file_to_android_content_uri(src_path: &Path, uri: &str) -> Result<u64, String> {
+    android_jni::write_file_to_content_uri(src_path, uri)
 }
 
 #[cfg(target_os = "android")]
@@ -393,4 +560,37 @@ pub fn take_resume_sync_needed() -> bool {
 #[cfg(not(target_os = "android"))]
 pub fn take_resume_sync_needed() -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_souvlaki_cover_urls_for_windows_and_macos() {
+        assert_eq!(format_souvlaki_cover_url(Path::new(""), true), None);
+        assert_eq!(format_souvlaki_cover_url(Path::new("   "), false), None);
+
+        // Windows SMTC strips `file://` and expects a native Windows path without percent-encoding or `\\?\`
+        assert_eq!(
+            format_souvlaki_cover_url(Path::new(r"\\?\C:\Users\Alice Smith\BookReader_Data\covers\book-1.png"), true),
+            Some(r"file://C:\Users\Alice Smith\BookReader_Data\covers\book-1.png".to_string())
+        );
+        assert_eq!(
+            format_souvlaki_cover_url(Path::new(r"\\?\UNC\server\share\covers\book-1.jpg"), true),
+            Some(r"file://\\server\share\covers\book-1.jpg".to_string())
+        );
+
+        // macOS/Linux NSURL requires valid RFC 8089 `file:///...` with spaces and `#` percent-encoded
+        assert_eq!(
+            format_souvlaki_cover_url(
+                Path::new("/Users/alice/Library/Application Support/Bookreader/BookReader_Data/covers/My Book #1.jpg"),
+                false
+            ),
+            Some(
+                "file:///Users/alice/Library/Application%20Support/Bookreader/BookReader_Data/covers/My%20Book%20%231.jpg"
+                    .to_string()
+            )
+        );
+    }
 }

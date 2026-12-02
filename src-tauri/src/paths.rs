@@ -26,6 +26,7 @@ pub struct AppPaths {
     pub pocket_voices_root: PathBuf,
     pub cloned_voices_dir: PathBuf,
     pub books_dir: PathBuf,
+    pub covers_dir: PathBuf,
 }
 
 impl AppPaths {
@@ -77,6 +78,7 @@ impl AppPaths {
         let pocket_voices_root = voices_dir.join("pocket");
         let cloned_voices_dir = voices_dir.join("cloned");
         let books_dir = data_dir.join("books");
+        let covers_dir = data_dir.join("covers");
 
         for dir in [
             &appdata_dir,
@@ -89,6 +91,7 @@ impl AppPaths {
             &pocket_voices_root,
             &cloned_voices_dir,
             &books_dir,
+            &covers_dir,
         ] {
             fs::create_dir_all(dir)
                 .map_err(|e| format!("Failed to create directory {}: {e}", dir.display()))?;
@@ -105,6 +108,7 @@ impl AppPaths {
             pocket_voices_root,
             cloned_voices_dir,
             books_dir,
+            covers_dir,
         })
     }
 
@@ -268,6 +272,12 @@ impl AppPaths {
     pub fn book_path(&self, stored_filename: &str) -> Result<PathBuf, String> {
         validate_single_segment(stored_filename)?;
         Ok(self.books_dir.join(stored_filename))
+    }
+
+    /// Returns the path for a cached book cover image after validating it is a plain filename.
+    pub fn cover_path(&self, cover_filename: &str) -> Result<PathBuf, String> {
+        validate_single_segment(cover_filename)?;
+        Ok(self.covers_dir.join(cover_filename))
     }
 
     pub fn settings_file(&self) -> PathBuf {
@@ -470,6 +480,7 @@ mod tests {
         assert!(paths.voices_dir.is_dir());
         assert!(paths.pocket_voices_root.is_dir());
         assert!(paths.books_dir.is_dir());
+        assert!(paths.covers_dir.is_dir());
         let _ = fs::remove_dir_all(root);
     }
 

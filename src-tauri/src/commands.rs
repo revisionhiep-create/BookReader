@@ -1,9 +1,12 @@
 //! Tauri IPC commands bridging frontend UI actions and Rust backend engines.
 
-use crate::documents::{import_book, import_book_bytes as store_imported_book_bytes, load_non_pdf_document, media_base_url};
+use crate::documents::{
+    extract_and_cache_book_cover, import_book, import_book_bytes as store_imported_book_bytes,
+    load_non_pdf_document, media_base_url,
+};
 use crate::downloader::DownloadManager;
 use crate::exporter::ExportManager;
-use crate::media_keys::MediaKeysBridge;
+use crate::media_keys::{MediaKeysBridge, MediaTrackMeta};
 use crate::models::{
     AppBootstrap, AppLanguage, AudioClipProbe, BookFormat, BookMeta, Bookmark, CloneVoiceRequest,
     CloneVoiceResponse, DeleteClonedVoiceResponse, DocumentPayload, ExportProgressEvent,
@@ -18,9 +21,7 @@ use crate::text_pipeline::validate_rule_pattern;
 use crate::tts::TtsController;
 use crate::tts::qwen_engine::{decode_reference_slice, probe_audio_clip};
 use crate::voices::{list_voices_with_status, pick_downloaded_fallback_voice_for_lang};
-use std::path::Path;
-#[cfg(not(target_os = "android"))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, State};
 
@@ -686,7 +687,27 @@ pub fn export_rules_json(
     }
     .map_err(|e| format!("Failed serializing rules: {e}"))?;
 
-    std::fs::write(Path::new(&path), json.as_bytes())
+    #[cfg(target_os = "android")]
+    if path.starts_with("content://") {
+        let export_tmp = state.storage.paths().data_dir.join("export_tmp");
+        std::fs::create_dir_all(&export_tmp)
+            .map_err(|e| format!("Failed creating temporary export directory: {e}"))?;
+        let tmp_file = export_tmp.join(format!("rules.{}.json.tmp", uuid::Uuid::new_v4()));
+        std::fs::write(&tmp_file, json.as_bytes())
+            .map_err(|e| format!("Failed staging rules JSON: {e}"))?;
+        let res = crate::media_keys::write_file_to_android_content_uri(&tmp_file, &path);
+        let _ = std::fs::remove_file(&tmp_file);
+        return res.map(|_| ());
+    }
+
+    let target = Path::new(&path);
+    if let Some(parent) = target.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating output directory: {e}"))?;
+    }
+    std::fs::write(target, json.as_bytes())
         .map_err(|e| format!("Failed writing {}: {e}", path))
 }
 
@@ -696,6 +717,28 @@ pub fn import_rules_json(
     kind: String,
     path: String,
 ) -> Result<usize, String> {
+    #[cfg(target_os = "android")]
+    let raw = if path.starts_with("content://") {
+        let tmp_dir = state.storage.paths().data_dir.join("import_tmp");
+        let copied = crate::media_keys::copy_android_content_uri(&path, &tmp_dir)?;
+        let content = std::fs::read_to_string(&copied)
+            .map_err(|e| format!("Failed reading {}: {e}", path));
+        if let Some(parent) = copied.parent() {
+            if parent != tmp_dir.as_path() && parent.starts_with(&tmp_dir) {
+                let _ = std::fs::remove_dir_all(parent);
+            } else {
+                let _ = std::fs::remove_file(&copied);
+            }
+        } else {
+            let _ = std::fs::remove_file(&copied);
+        }
+        content?
+    } else {
+        std::fs::read_to_string(Path::new(&path))
+            .map_err(|e| format!("Failed reading {}: {e}", path))?
+    };
+
+    #[cfg(not(target_os = "android"))]
     let raw = std::fs::read_to_string(Path::new(&path))
         .map_err(|e| format!("Failed reading {}: {e}", path))?;
 
@@ -777,6 +820,31 @@ pub async fn import_book_bytes(
         .map_err(|e| format!("Failed joining book byte import task: {e}"))?
 }
 
+fn resolve_book_cover_path(storage: &Storage, book: &BookMeta) -> Option<PathBuf> {
+    if let Some(ref cover_filename) = book.cover_filename
+        && let Ok(p) = storage.paths().cover_path(cover_filename)
+        && p.is_file()
+    {
+        return Some(p);
+    }
+    if book.format == BookFormat::Epub {
+        let mut updated = book.clone();
+        if let Some(path) = extract_and_cache_book_cover(&mut updated, storage.paths()) {
+            let _ = storage.upsert_book(updated);
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn remove_cached_cover(paths: &AppPaths, cover_filename: Option<&str>) {
+    if let Some(name) = cover_filename
+        && let Ok(p) = paths.cover_path(name)
+    {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
 #[tauri::command]
 pub async fn open_book(state: State<'_, AppState>, book_id: String) -> Result<DocumentPayload, String> {
     let storage = Arc::clone(&state.storage);
@@ -793,9 +861,15 @@ pub async fn open_book(state: State<'_, AppState>, book_id: String) -> Result<Do
         settings.last_book_id = Some(book_id.clone());
         let _ = storage.save_settings(settings);
 
-        media_keys.update_status(Some(&book.title), false, false);
-
         if book.format == BookFormat::Pdf {
+            media_keys.update_status(
+                Some(MediaTrackMeta {
+                    title: &book.title,
+                    cover_path: None,
+                }),
+                false,
+                false,
+            );
             // PDF text extraction runs with PDF.js using the book's ignore margins and then calls set_pdf_sentences
             return Ok(DocumentPayload {
                 book,
@@ -806,8 +880,17 @@ pub async fn open_book(state: State<'_, AppState>, book_id: String) -> Result<Do
         }
 
         let path = storage.paths().book_path(&book.stored_filename)?;
-        let payload = load_non_pdf_document(&path, book.clone())?;
+        let mut payload = load_non_pdf_document(&path, book.clone())?;
+        let cover_path = extract_and_cache_book_cover(&mut payload.book, storage.paths());
         let _ = storage.upsert_book(payload.book.clone());
+        media_keys.update_status(
+            Some(MediaTrackMeta {
+                title: &payload.book.title,
+                cover_path: cover_path.as_deref(),
+            }),
+            false,
+            false,
+        );
         tts.load_document(
             payload.book.id.clone(),
             payload.sentences.clone(),
@@ -911,11 +994,16 @@ pub fn delete_book(state: State<'_, AppState>, book_id: String) -> Result<Vec<Bo
     if state.tts.current_state_event().book_id.as_deref() == Some(book_id.as_str()) {
         state.tts.stop();
     }
+    let existing_cover = state
+        .storage
+        .get_book(&book_id)
+        .and_then(|b| b.cover_filename);
     if let Some(filename) = state.storage.delete_book(&book_id)?
         && let Ok(p) = state.storage.paths().book_path(&filename)
     {
         let _ = std::fs::remove_file(p);
     }
+    remove_cached_cover(state.storage.paths(), existing_cover.as_deref());
     Ok(state.storage.library())
 }
 
@@ -929,10 +1017,17 @@ pub fn delete_books(
     {
         state.tts.stop();
     }
+    let cover_filenames: Vec<String> = book_ids
+        .iter()
+        .filter_map(|id| state.storage.get_book(id).and_then(|b| b.cover_filename))
+        .collect();
     for filename in state.storage.delete_books(&book_ids)? {
         if let Ok(p) = state.storage.paths().book_path(&filename) {
             let _ = std::fs::remove_file(p);
         }
+    }
+    for cover in cover_filenames {
+        remove_cached_cover(state.storage.paths(), Some(&cover));
     }
     Ok(state.storage.library())
 }
@@ -946,6 +1041,14 @@ pub fn clear_library(state: State<'_, AppState>) -> Result<Vec<BookMeta>, String
         }
     }
     if let Ok(entries) = std::fs::read_dir(&state.storage.paths().books_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(&state.storage.paths().covers_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_file() {
@@ -987,14 +1090,17 @@ pub async fn tts_play_from(
 
         tts.play_from(sentence_idx);
         let evt = tts.current_state_event();
-        let title = evt
-            .book_id
-            .as_deref()
-            .and_then(|id| storage.get_book(id))
-            .map(|b| b.title);
+        let active_book = evt.book_id.as_deref().and_then(|id| storage.get_book(id));
+        let cover_path = active_book
+            .as_ref()
+            .and_then(|b| resolve_book_cover_path(&storage, b));
         let playing = evt.status == "playing" || evt.status == "loading";
         let paused = evt.status == "paused";
-        media_keys.update_status(title.as_deref(), playing, paused);
+        let meta = active_book.as_ref().map(|b| MediaTrackMeta {
+            title: b.title.as_str(),
+            cover_path: cover_path.as_deref(),
+        });
+        media_keys.update_status(meta, playing, paused);
         Ok(evt)
     })
     .await
@@ -1025,7 +1131,19 @@ pub async fn tts_toggle_play_pause(
         let evt = tts.current_state_event();
         let playing = evt.status == "playing" || evt.status == "loading";
         let paused = evt.status == "paused";
-        media_keys.update_status(None, playing, paused);
+        if playing {
+            let active_book = evt.book_id.as_deref().and_then(|id| storage.get_book(id));
+            let cover_path = active_book
+                .as_ref()
+                .and_then(|b| resolve_book_cover_path(&storage, b));
+            let meta = active_book.as_ref().map(|b| MediaTrackMeta {
+                title: b.title.as_str(),
+                cover_path: cover_path.as_deref(),
+            });
+            media_keys.update_status(meta, playing, paused);
+        } else {
+            media_keys.update_status(None, playing, paused);
+        }
         Ok(evt)
     })
     .await

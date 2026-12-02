@@ -16,6 +16,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.UUID
 
@@ -134,7 +135,7 @@ class MainActivity : TauriActivity() {
         cleanName = ""
       }
 
-      val supportedExt = Regex("\\.(epub|pdf|docx|txt)$", RegexOption.IGNORE_CASE)
+      val supportedExt = Regex("\\.(epub|pdf|docx|txt|json)$", RegexOption.IGNORE_CASE)
       if (cleanName.isEmpty() || !supportedExt.containsMatchIn(cleanName)) {
         val mime = resolver.getType(uri) ?: ""
         val ext = when {
@@ -142,6 +143,7 @@ class MainActivity : TauriActivity() {
           mime.contains("epub") -> ".epub"
           mime.contains("wordprocessingml") || mime.contains("docx") -> ".docx"
           mime.contains("text/plain") -> ".txt"
+          mime.contains("json") -> ".json"
           else -> ".epub"
         }
         cleanName = if (cleanName.isEmpty()) "imported_book$ext" else "$cleanName$ext"
@@ -185,6 +187,42 @@ class MainActivity : TauriActivity() {
       }
 
       return outFile.absolutePath
+    }
+
+    @JvmStatic
+    fun writeFileToContentUri(srcFilePath: String, destUriString: String): Long {
+      val ctx = appContext ?: throw IllegalStateException("Android application context not initialized")
+      val srcFile = File(srcFilePath)
+      if (!srcFile.isFile) {
+        throw IllegalStateException("Exported staging file missing: $srcFilePath")
+      }
+      val uri = Uri.parse(destUriString)
+      val resolver = ctx.contentResolver
+      val outStream = try {
+        resolver.openOutputStream(uri, "wt")
+      } catch (_: Exception) {
+        null
+      } ?: try {
+        resolver.openOutputStream(uri, "w")
+      } catch (_: Exception) {
+        null
+      } ?: resolver.openOutputStream(uri)
+        ?: throw IllegalStateException("Unable to open selected destination stream: $destUriString")
+
+      var totalBytes = 0L
+      FileInputStream(srcFile).use { input ->
+        outStream.use { output ->
+          val buffer = ByteArray(64 * 1024)
+          while (true) {
+            val read = input.read(buffer)
+            if (read <= 0) break
+            output.write(buffer, 0, read)
+            totalBytes += read
+          }
+          output.flush()
+        }
+      }
+      return totalBytes
     }
   }
 }

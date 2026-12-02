@@ -511,6 +511,7 @@ pub struct BookMeta {
     pub pdf_header_ignore_pct: f32,
     pub pdf_footer_ignore_pct: f32,
     pub bookmarks: Vec<Bookmark>,
+    pub cover_filename: Option<String>,
 }
 
 impl Default for BookMeta {
@@ -531,6 +532,7 @@ impl Default for BookMeta {
             pdf_header_ignore_pct: 0.06,
             pdf_footer_ignore_pct: 0.06,
             bookmarks: Vec::new(),
+            cover_filename: None,
         }
     }
 }

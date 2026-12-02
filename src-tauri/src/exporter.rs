@@ -11,7 +11,7 @@ use crate::tts::wsola::WsolaStretcher;
 use mp3lame_encoder::{Bitrate, Builder as LameBuilder, FlushNoGap, MonoPcm, Quality};
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -348,30 +348,20 @@ fn run_export_worker_inner(
         return;
     }
 
-    let out_path = Path::new(&req.output_path);
-    if let Some(parent) = out_path.parent()
-        && let Err(e) = std::fs::create_dir_all(parent)
-    {
-        emit_state(
-            "error",
-            0,
-            None,
-            0.0,
-            0,
-            Some(format!("Failed creating output directory: {e}")),
-        );
-        return;
-    }
-
-    let tmp_name = format!(
-        "{}.{}.part",
-        out_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("export"),
-        job_id
-    );
-    let tmp_path = out_path.with_file_name(tmp_name);
+    let dest = match resolve_export_destination(
+        &req.output_path,
+        &storage.paths().data_dir,
+        &job_id,
+        req.format,
+        cfg!(target_os = "android"),
+    ) {
+        Ok(d) => d,
+        Err(err) => {
+            emit_state("error", 0, None, 0.0, 0, Some(err));
+            return;
+        }
+    };
+    let tmp_path = dest.working_path().to_path_buf();
 
     let mut sink = match AudioExportSink::create(req.format, &tmp_path, &req.book_title) {
         Ok(s) => s,
@@ -484,30 +474,165 @@ fn run_export_worker_inner(
         return;
     }
 
-    if let Err(err) = std::fs::rename(&tmp_path, out_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        emit_state(
-            "error",
-            total,
-            None,
-            0.0,
-            0,
-            Some(format!("Failed moving exported audio to destination: {err}")),
-        );
-        return;
-    }
+    let final_bytes = match dest {
+        ExportDestination::Filesystem {
+            final_path,
+            tmp_path: stage_path,
+        } => {
+            if let Err(err) = std::fs::rename(&stage_path, &final_path) {
+                let _ = std::fs::remove_file(&stage_path);
+                emit_state(
+                    "error",
+                    total,
+                    None,
+                    0.0,
+                    0,
+                    Some(format!("Failed moving exported audio to destination: {err}")),
+                );
+                return;
+            }
+            std::fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0)
+        }
+        ExportDestination::ContentUri { uri, staging_path } => {
+            #[cfg(target_os = "android")]
+            {
+                let res = crate::media_keys::write_file_to_android_content_uri(&staging_path, &uri);
+                let _ = std::fs::remove_file(&staging_path);
+                match res {
+                    Ok(bytes) => bytes,
+                    Err(err) => {
+                        emit_state("error", total, None, 0.0, 0, Some(err));
+                        return;
+                    }
+                }
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                let _ = uri;
+                let _ = std::fs::remove_file(&staging_path);
+                emit_state(
+                    "error",
+                    total,
+                    None,
+                    0.0,
+                    0,
+                    Some("Content URI export destinations are only supported on Android".to_string()),
+                );
+                return;
+            }
+        }
+    };
 
     let elapsed = started.elapsed().as_secs_f64().max(0.001);
     let audio_sec = total_audio_samples as f64 / MODEL_SAMPLE_RATE as f64;
-    let bytes = std::fs::metadata(out_path).map(|m| m.len()).unwrap_or(0);
     emit_state(
         "completed",
         total,
         Some(0.0),
         audio_sec / elapsed,
-        bytes,
+        final_bytes,
         None,
     );
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ExportDestination {
+    ContentUri {
+        uri: String,
+        staging_path: PathBuf,
+    },
+    Filesystem {
+        final_path: PathBuf,
+        tmp_path: PathBuf,
+    },
+}
+
+impl ExportDestination {
+    pub(crate) fn working_path(&self) -> &Path {
+        match self {
+            Self::ContentUri { staging_path, .. } => staging_path,
+            Self::Filesystem { tmp_path, .. } => tmp_path,
+        }
+    }
+}
+
+pub(crate) fn resolve_export_destination(
+    output_path: &str,
+    data_dir: &Path,
+    job_id: &str,
+    format: ExportFormat,
+    is_android: bool,
+) -> Result<ExportDestination, String> {
+    let trimmed = output_path.trim();
+    if trimmed.is_empty() {
+        return Err("Export output path cannot be empty".to_string());
+    }
+
+    if trimmed.starts_with("content://") {
+        if !is_android {
+            return Err("Content URI export destinations are only supported on Android".to_string());
+        }
+        let export_tmp = data_dir.join("export_tmp");
+        std::fs::create_dir_all(&export_tmp)
+            .map_err(|e| format!("Failed creating temporary export directory: {e}"))?;
+        cleanup_stale_export_parts(&export_tmp);
+        let ext = match format {
+            ExportFormat::Mp3 => "mp3",
+            ExportFormat::Wav => "wav",
+        };
+        let staging_path = export_tmp.join(format!("export.{job_id}.{ext}.part"));
+        return Ok(ExportDestination::ContentUri {
+            uri: trimmed.to_string(),
+            staging_path,
+        });
+    }
+
+    let raw_path = Path::new(trimmed);
+    let final_path = if is_android && !raw_path.is_absolute() {
+        let fallback_name = raw_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("audiobook");
+        data_dir.join("exports").join(fallback_name)
+    } else {
+        raw_path.to_path_buf()
+    };
+
+    if final_path.is_dir() {
+        return Err("Export output path is a directory, not a file".to_string());
+    }
+    if let Some(parent) = final_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating output directory: {e}"))?;
+    }
+
+    let tmp_name = format!(
+        "{}.{}.part",
+        final_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("export"),
+        job_id
+    );
+    let tmp_path = final_path.with_file_name(tmp_name);
+    Ok(ExportDestination::Filesystem {
+        final_path,
+        tmp_path,
+    })
+}
+
+fn cleanup_stale_export_parts(dir: &Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("part") {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
 }
 
 pub enum AudioExportSink {
@@ -765,6 +890,92 @@ mod tests {
         active.lock().unwrap().as_mut().unwrap().latest.status = "completed".to_string();
         assert!(!is_exporting_cloned_voice_in(&active));
         maybe_unload_qwen_if_unused(&storage, &engine, &active);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn resolves_export_destinations_for_android_content_uri_and_desktop_paths() {
+        let root = std::env::temp_dir().join(format!("bookreader_exp_dest_{}", uuid::Uuid::new_v4()));
+        let data_dir = root.join("BookReader_Data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        // Empty output path rejected
+        assert!(resolve_export_destination("   ", &data_dir, "j1", ExportFormat::Mp3, true).is_err());
+
+        // Android content:// URI stages cleanly in data_dir/export_tmp and sweeps stale .part files
+        let export_tmp = data_dir.join("export_tmp");
+        std::fs::create_dir_all(&export_tmp).unwrap();
+        let stale = export_tmp.join("stale.part");
+        std::fs::write(&stale, b"old").unwrap();
+
+        let android_uri = "content://com.android.externalstorage.documents/document/primary%3AMusic%2Fbook.mp3";
+        let android_dest =
+            resolve_export_destination(android_uri, &data_dir, "job42", ExportFormat::Mp3, true)
+                .unwrap();
+        assert!(!stale.exists());
+        match android_dest {
+            ExportDestination::ContentUri { uri, staging_path } => {
+                assert_eq!(uri, android_uri);
+                assert_eq!(staging_path, export_tmp.join("export.job42.mp3.part"));
+            }
+            ExportDestination::Filesystem { .. } => panic!("Expected ContentUri destination"),
+        }
+
+        // Non-Android rejects content:// URI
+        assert!(
+            resolve_export_destination(android_uri, &data_dir, "job42", ExportFormat::Mp3, false)
+                .is_err()
+        );
+
+        // Android relative path falls back inside writable data_dir/exports/ (never read-only /)
+        let rel_android =
+            resolve_export_destination("book.wav", &data_dir, "job43", ExportFormat::Wav, true)
+                .unwrap();
+        assert_eq!(
+            rel_android,
+            ExportDestination::Filesystem {
+                final_path: data_dir.join("exports").join("book.wav"),
+                tmp_path: data_dir.join("exports").join("book.wav.job43.part"),
+            }
+        );
+
+        // Desktop bare filename (empty parent) does not call create_dir_all("")
+        let bare_desktop =
+            resolve_export_destination("audiobook.mp3", &data_dir, "job44", ExportFormat::Mp3, false)
+                .unwrap();
+        assert_eq!(
+            bare_desktop,
+            ExportDestination::Filesystem {
+                final_path: PathBuf::from("audiobook.mp3"),
+                tmp_path: PathBuf::from("audiobook.mp3.job44.part"),
+            }
+        );
+
+        // Desktop nested path creates parent dirs
+        let nested_out = root.join("nested").join("dir").join("out.mp3");
+        let nested_desktop = resolve_export_destination(
+            nested_out.to_str().unwrap(),
+            &data_dir,
+            "job45",
+            ExportFormat::Mp3,
+            false,
+        )
+        .unwrap();
+        assert!(nested_out.parent().unwrap().is_dir());
+        assert_eq!(nested_desktop.working_path(), root.join("nested").join("dir").join("out.mp3.job45.part"));
+
+        // Existing directory path rejected
+        assert!(
+            resolve_export_destination(
+                root.to_str().unwrap(),
+                &data_dir,
+                "job46",
+                ExportFormat::Mp3,
+                false
+            )
+            .is_err()
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }

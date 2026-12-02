@@ -99,6 +99,7 @@ export interface BookMeta {
   pdf_header_ignore_pct: number;
   pdf_footer_ignore_pct: number;
   bookmarks: Bookmark[];
+  cover_filename?: string | null;
 }
 
 export interface SentenceItem {

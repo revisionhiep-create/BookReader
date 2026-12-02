@@ -550,6 +550,7 @@ mod tests {
             pdf_header_ignore_pct: 0.06,
             pdf_footer_ignore_pct: 0.06,
             bookmarks: Vec::new(),
+            cover_filename: None,
         };
 
         // Seed unsorted library on disk before Storage::load
@@ -615,6 +616,7 @@ mod tests {
             pdf_header_ignore_pct: 0.06,
             pdf_footer_ignore_pct: 0.06,
             bookmarks: Vec::new(),
+            cover_filename: None,
         };
 
         for (id, ts) in [("b1", 100), ("b2", 200), ("b3", 300)] {

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import androidWorkflowRaw from "../.github/workflows/android-build-and-release.yml?raw";
+import mainActivityKtRaw from "../android/kotlin/MainActivity.kt?raw";
+import playbackServiceKtRaw from "../android/kotlin/BookReaderPlaybackService.kt?raw";
+import mediaKeysRsRaw from "../src-tauri/src/media_keys.rs?raw";
 import verifyScriptRaw from "../scripts/verify.ps1?raw";
 
 interface SpawnSyncResult {
@@ -124,5 +127,22 @@ describe("verification and CI workflow guardrails", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("keeps Android JNI method signatures and cover/SAF Kotlin hooks in sync with Rust", () => {
+    expect(mediaKeysRsRaw).toContain('"writeFileToContentUri"');
+    expect(mediaKeysRsRaw).toContain('"(Ljava/lang/String;Ljava/lang/String;)J"');
+    expect(mainActivityKtRaw).toContain("import java.io.FileInputStream");
+    expect(mainActivityKtRaw).toContain(
+      "fun writeFileToContentUri(srcFilePath: String, destUriString: String): Long",
+    );
+
+    expect(mediaKeysRsRaw).toContain('"updatePlaybackStateFromNative"');
+    expect(mediaKeysRsRaw).toContain('"(Ljava/lang/String;Ljava/lang/String;ZZ)V"');
+    expect(playbackServiceKtRaw).toContain("import android.graphics.Bitmap");
+    expect(playbackServiceKtRaw).toContain("import android.graphics.BitmapFactory");
+    expect(playbackServiceKtRaw).toContain("fun updatePlaybackStateFromNative(");
+    expect(playbackServiceKtRaw).toContain("METADATA_KEY_ALBUM_ART");
+    expect(playbackServiceKtRaw).toContain(".setLargeIcon(coverBitmap)");
   });
 });

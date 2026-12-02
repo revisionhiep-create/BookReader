@@ -83,7 +83,11 @@ pub fn run() {
                 Arc::clone(&storage),
                 Arc::clone(tts.engine()),
             ));
-            let media_keys = Arc::new(MediaKeysBridge::init(&handle, Arc::clone(&tts)));
+            let media_keys = Arc::new(MediaKeysBridge::init(
+                &handle,
+                Arc::clone(&tts),
+                storage.paths().covers_dir.clone(),
+            ));
             tts.attach_media_keys(Arc::clone(&media_keys));
             let sleep_timer = SleepTimer::start(handle.clone(), Arc::clone(&storage), Arc::clone(&tts));
 

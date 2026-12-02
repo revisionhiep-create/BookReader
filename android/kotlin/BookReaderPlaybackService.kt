@@ -10,6 +10,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -21,6 +23,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import java.io.File
 
 /**
  * Foreground MediaSession service keeping Phonon 31M TTS playback alive with the screen off
@@ -36,6 +39,8 @@ class BookReaderPlaybackService : Service() {
     private var isForeground = false
     private var hasAudioFocus = false
     private var lastStartId: Int = -1
+    private var cachedCoverPath: String? = null
+    private var cachedCoverBitmap: Bitmap? = null
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -106,9 +111,10 @@ class BookReaderPlaybackService : Service() {
             INTENT_ACTION_NEXT -> safeNativeAction(ACTION_NEXT)
             else -> {
                 val title = if (hasNativeState) currentTitle else (intent?.getStringExtra(EXTRA_TITLE) ?: currentTitle)
+                val coverPath = if (hasNativeState) currentCoverPath else intent?.getStringExtra(EXTRA_COVER_PATH)
                 val playing = if (hasNativeState) currentPlaying else (intent?.getBooleanExtra(EXTRA_PLAYING, currentPlaying) ?: currentPlaying)
                 val paused = if (hasNativeState) currentPaused else (intent?.getBooleanExtra(EXTRA_PAUSED, currentPaused) ?: currentPaused)
-                applyState(title, playing, paused)
+                applyState(title, coverPath, playing, paused)
             }
         }
         return START_NOT_STICKY
@@ -131,8 +137,64 @@ class BookReaderPlaybackService : Service() {
         }
     }
 
-    private fun applyState(title: String, playing: Boolean, paused: Boolean) {
+    private fun loadCoverBitmap(path: String?): Bitmap? {
+        val cleanPath = path?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanPath == null) {
+            cachedCoverPath = null
+            cachedCoverBitmap = null
+            return null
+        }
+        val existing = cachedCoverBitmap
+        if (cleanPath == cachedCoverPath && existing != null && !existing.isRecycled) {
+            return existing
+        }
+        return try {
+            val file = File(cleanPath)
+            if (!file.isFile) {
+                cachedCoverPath = null
+                cachedCoverBitmap = null
+                return null
+            }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(cleanPath, bounds)
+            val srcW = bounds.outWidth
+            val srcH = bounds.outHeight
+            if (srcW <= 0 || srcH <= 0) {
+                return null
+            }
+            var sampleSize = 1
+            while (srcW / (sampleSize * 2) >= MAX_COVER_PX && srcH / (sampleSize * 2) >= MAX_COVER_PX) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeFile(cleanPath, decodeOpts) ?: return null
+            val maxDim = maxOf(decoded.width, decoded.height)
+            val finalBitmap = if (maxDim > MAX_COVER_PX) {
+                val scale = MAX_COVER_PX.toFloat() / maxDim.toFloat()
+                val dstW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val dstH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(decoded, dstW, dstH, true)
+                if (scaled !== decoded) {
+                    decoded.recycle()
+                }
+                scaled
+            } else {
+                decoded
+            }
+            cachedCoverPath = cleanPath
+            cachedCoverBitmap = finalBitmap
+            finalBitmap
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun applyState(title: String, coverPath: String?, playing: Boolean, paused: Boolean) {
         currentTitle = title
+        currentCoverPath = coverPath?.takeIf { it.isNotBlank() }
         currentPlaying = playing
         currentPaused = paused
 
@@ -159,12 +221,17 @@ class BookReaderPlaybackService : Service() {
             PlaybackState.ACTION_SKIP_TO_PREVIOUS or
             PlaybackState.ACTION_STOP
 
-        mediaSession?.setMetadata(
-            MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, "BookReader — Phonon 31M")
-                .build()
-        )
+        val coverBitmap = loadCoverBitmap(currentCoverPath)
+        val metaBuilder = MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, "BookReader — Phonon 31M")
+        if (coverBitmap != null) {
+            metaBuilder
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, coverBitmap)
+                .putBitmap(MediaMetadata.METADATA_KEY_ART, coverBitmap)
+                .putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, coverBitmap)
+        }
+        mediaSession?.setMetadata(metaBuilder.build())
         mediaSession?.setPlaybackState(
             PlaybackState.Builder()
                 .setActions(actions)
@@ -172,7 +239,7 @@ class BookReaderPlaybackService : Service() {
                 .build()
         )
 
-        val notification = buildNotification(title, playing)
+        val notification = buildNotification(title, coverBitmap, playing)
         if (playing || paused) {
             if (!isForeground) {
                 isForeground = startForegroundCompat(notification)
@@ -194,7 +261,7 @@ class BookReaderPlaybackService : Service() {
         }
     }
 
-    private fun buildNotification(title: String, playing: Boolean): Notification {
+    private fun buildNotification(title: String, coverBitmap: Bitmap?, playing: Boolean): Notification {
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
         val contentIntent = PendingIntent.getActivity(
             this,
@@ -213,7 +280,7 @@ class BookReaderPlaybackService : Service() {
         val toggleLabel = if (playing) "Pause" else "Play"
         val toggleIcon = if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
 
-        return Notification.Builder(this, CHANNEL_ID)
+        val builder = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(if (playing) "Reading aloud (Phonon 31M)" else "Paused")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
@@ -241,7 +308,10 @@ class BookReaderPlaybackService : Service() {
                     .setMediaSession(mediaSession?.sessionToken)
                     .setShowActionsInCompactView(0, 1, 2)
             )
-            .build()
+        if (coverBitmap != null) {
+            builder.setLargeIcon(coverBitmap)
+        }
+        return builder.build()
     }
 
     private fun servicePendingIntent(action: String, reqCode: Int): PendingIntent {
@@ -339,13 +409,15 @@ class BookReaderPlaybackService : Service() {
         }
         mediaSession?.release()
         mediaSession = null
+        cachedCoverPath = null
+        cachedCoverBitmap = null
         if (instance === this) instance = null
         super.onDestroy()
         if (currentPlaying || currentPaused) {
             appContext?.let { ctx ->
                 mainHandler.post {
                     try {
-                        syncFromApp(ctx, currentTitle, currentPlaying, currentPaused)
+                        syncFromApp(ctx, currentTitle, currentCoverPath, currentPlaying, currentPaused)
                     } catch (_: Exception) {
                     }
                 }
@@ -358,6 +430,7 @@ class BookReaderPlaybackService : Service() {
     companion object {
         private const val CHANNEL_ID = "bookreader_playback"
         private const val NOTIFICATION_ID = 4101
+        private const val MAX_COVER_PX = 384
 
         private const val ACTION_PLAY = 0
         private const val ACTION_PAUSE = 1
@@ -371,6 +444,7 @@ class BookReaderPlaybackService : Service() {
         private const val INTENT_ACTION_NEXT = "com.bookreader.android.ACTION_NEXT"
 
         private const val EXTRA_TITLE = "title"
+        private const val EXTRA_COVER_PATH = "cover_path"
         private const val EXTRA_PLAYING = "playing"
         private const val EXTRA_PAUSED = "paused"
 
@@ -380,6 +454,8 @@ class BookReaderPlaybackService : Service() {
         private var instance: BookReaderPlaybackService? = null
         @Volatile
         private var currentTitle: String = "BookReader"
+        @Volatile
+        private var currentCoverPath: String? = null
         @Volatile
         private var currentPlaying: Boolean = false
         @Volatile
@@ -418,19 +494,25 @@ class BookReaderPlaybackService : Service() {
         }
 
         @JvmStatic
-        fun updatePlaybackStateFromNative(title: String, playing: Boolean, paused: Boolean) {
+        fun updatePlaybackStateFromNative(
+            title: String,
+            coverPath: String,
+            playing: Boolean,
+            paused: Boolean
+        ) {
             currentTitle = title
+            currentCoverPath = coverPath.takeIf { it.isNotBlank() }
             currentPlaying = playing
             currentPaused = paused
             hasNativeState = true
             mainHandler.post {
                 val svc = instance
                 if (svc != null) {
-                    svc.applyState(currentTitle, currentPlaying, currentPaused)
+                    svc.applyState(currentTitle, currentCoverPath, currentPlaying, currentPaused)
                 } else if (currentPlaying || currentPaused) {
                     appContext?.let { ctx ->
                         try {
-                            syncFromApp(ctx, currentTitle, currentPlaying, currentPaused)
+                            syncFromApp(ctx, currentTitle, currentCoverPath, currentPlaying, currentPaused)
                         } catch (_: Exception) {
                         }
                     }
@@ -459,9 +541,16 @@ class BookReaderPlaybackService : Service() {
             }
         }
 
-        fun syncFromApp(context: Context, title: String, playing: Boolean, paused: Boolean) {
+        fun syncFromApp(
+            context: Context,
+            title: String,
+            coverPath: String?,
+            playing: Boolean,
+            paused: Boolean
+        ) {
             val intent = Intent(context, BookReaderPlaybackService::class.java).apply {
                 putExtra(EXTRA_TITLE, title)
+                putExtra(EXTRA_COVER_PATH, coverPath ?: "")
                 putExtra(EXTRA_PLAYING, playing)
                 putExtra(EXTRA_PAUSED, paused)
             }

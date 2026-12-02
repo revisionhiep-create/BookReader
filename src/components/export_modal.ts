@@ -16,6 +16,50 @@ let draftStart = 1;
 let draftEnd = 50;
 let startingExport = false;
 
+const WINDOWS_RESERVED_BASENAMES = new Set([
+  "CON",
+  "PRN",
+  "AUX",
+  "NUL",
+  "COM1",
+  "COM2",
+  "COM3",
+  "COM4",
+  "COM5",
+  "COM6",
+  "COM7",
+  "COM8",
+  "COM9",
+  "LPT1",
+  "LPT2",
+  "LPT3",
+  "LPT4",
+  "LPT5",
+  "LPT6",
+  "LPT7",
+  "LPT8",
+  "LPT9",
+]);
+
+export function sanitizeExportFilename(title: string): string {
+  let clean = title
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/[\u0000-\u001F\u007F]/g, "")
+    .replace(/[\\/:*?"<>|]/g, "_")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s.]+|[\s.]+$/g, "");
+  if (clean.length > 120) {
+    clean = clean.slice(0, 120).replace(/[\s.]+$/g, "");
+  }
+  if (!clean) {
+    return "audiobook";
+  }
+  if (WINDOWS_RESERVED_BASENAMES.has(clean.toUpperCase())) {
+    return `${clean}_book`;
+  }
+  return clean;
+}
+
 function translateExportStatus(status: string): string {
   switch (status) {
     case "preparing":
@@ -184,7 +228,7 @@ export function renderExportModal(container: HTMLElement, handlers: ExportModalH
   container.querySelector("#btn-start-export")?.addEventListener("click", async () => {
     if (!book || startingExport) return;
     const ext = draftFormat;
-    const safeTitle = book.title.replace(/[\\/:*?"<>|]/g, "_");
+    const safeTitle = sanitizeExportFilename(book.title);
     startingExport = true;
     renderExportModal(container, handlers);
     try {

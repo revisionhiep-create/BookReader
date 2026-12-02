@@ -8,8 +8,320 @@ use crate::models::{BookMeta, ChapterHtml, DocumentPayload, SentenceItem, TocEnt
 use roxmltree::{Document, Node};
 use std::collections::HashMap;
 use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 use zip::ZipArchive;
+
+const MAX_EPUB_COVER_BYTES: usize = 16 * 1024 * 1024;
+const MAX_EPUB_COVER_XHTML_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+struct ManifestEntry {
+    id: String,
+    href: String,
+    media_type: String,
+    properties: String,
+}
+
+/// Extracts the embedded cover raster image `(bytes, file_extension)` from an EPUB archive.
+pub fn extract_epub_cover(path: &Path) -> Option<(Vec<u8>, &'static str)> {
+    let file = File::open(path).ok()?;
+    let mut archive = ZipArchive::new(file).ok()?;
+
+    let container_xml = read_zip_string_ci(&mut archive, "META-INF/container.xml")?;
+    let container_doc = Document::parse(&container_xml).ok()?;
+    let opf_path = container_doc
+        .descendants()
+        .find(|n| n.tag_name().name() == "rootfile")
+        .and_then(|n| n.attribute("full-path"))?
+        .to_string();
+
+    let opf_dir = parent_dir(&opf_path);
+    let opf_xml = read_zip_string_ci(&mut archive, &opf_path)?;
+    let opf_doc = Document::parse(&opf_xml).ok()?;
+
+    let mut manifest_entries: Vec<ManifestEntry> = Vec::new();
+    let mut by_id: HashMap<String, ManifestEntry> = HashMap::new();
+    for item in opf_doc.descendants().filter(|n| n.tag_name().name() == "item") {
+        if let (Some(id), Some(href)) = (item.attribute("id"), item.attribute("href")) {
+            let entry = ManifestEntry {
+                id: id.to_string(),
+                href: resolve_zip_path(&opf_dir, href),
+                media_type: item.attribute("media-type").unwrap_or("").to_string(),
+                properties: item.attribute("properties").unwrap_or("").to_string(),
+            };
+            by_id.insert(entry.id.clone(), entry.clone());
+            manifest_entries.push(entry);
+        }
+    }
+
+    let mut spine_files: Vec<String> = Vec::new();
+    for itemref in opf_doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "itemref")
+    {
+        if let Some(idref) = itemref.attribute("idref")
+            && let Some(entry) = by_id.get(idref)
+        {
+            spine_files.push(entry.href.clone());
+        }
+    }
+    if spine_files.is_empty() {
+        for entry in &manifest_entries {
+            if is_xhtml_path(&entry.href) {
+                spine_files.push(entry.href.clone());
+            }
+        }
+    }
+
+    // 1. EPUB 3: <item properties="cover-image" .../>
+    for entry in &manifest_entries {
+        if entry
+            .properties
+            .split_whitespace()
+            .any(|p| p.eq_ignore_ascii_case("cover-image"))
+            && let Some(found) = resolve_cover_candidate(&mut archive, &entry.href, &entry.media_type)
+        {
+            return Some(found);
+        }
+    }
+
+    // 2. EPUB 2: <meta name="cover" content="..."/>
+    for meta in opf_doc.descendants().filter(|n| n.tag_name().name() == "meta") {
+        let is_cover_meta = meta
+            .attribute("name")
+            .is_some_and(|n| n.trim().eq_ignore_ascii_case("cover"));
+        if !is_cover_meta {
+            continue;
+        }
+        let Some(content) = meta.attribute("content").map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if let Some(entry) = by_id.get(content)
+            && let Some(found) = resolve_cover_candidate(&mut archive, &entry.href, &entry.media_type)
+        {
+            return Some(found);
+        }
+        let resolved = resolve_zip_path(&opf_dir, content);
+        if let Some(found) = resolve_cover_candidate(&mut archive, &resolved, "") {
+            return Some(found);
+        }
+        let content_lower = content.to_ascii_lowercase();
+        for entry in &manifest_entries {
+            let href_lower = entry.href.to_ascii_lowercase();
+            let file_name = href_lower.rsplit('/').next().unwrap_or(&href_lower);
+            if (href_lower == content_lower || file_name == content_lower)
+                && let Some(found) = resolve_cover_candidate(&mut archive, &entry.href, &entry.media_type)
+            {
+                return Some(found);
+            }
+        }
+    }
+
+    // 3. EPUB 2 guide: <guide><reference type="cover" href="..."/>
+    for reference in opf_doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "reference")
+    {
+        let is_cover_ref = reference
+            .attribute("type")
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("cover"));
+        if !is_cover_ref {
+            continue;
+        }
+        if let Some(href) = reference.attribute("href") {
+            let resolved = resolve_zip_path(&opf_dir, href);
+            if let Some(found) = resolve_cover_candidate(&mut archive, &resolved, "") {
+                return Some(found);
+            }
+        }
+    }
+
+    // 4. Manifest heuristic: raster image whose id or filename stem mentions "cover"
+    for entry in &manifest_entries {
+        if !is_manifest_raster_image(entry) {
+            continue;
+        }
+        let id_has_cover = entry.id.to_ascii_lowercase().contains("cover");
+        let file_name = entry
+            .href
+            .rsplit('/')
+            .next()
+            .unwrap_or(&entry.href)
+            .to_ascii_lowercase();
+        let stem = file_name.split('.').next().unwrap_or(&file_name);
+        if (id_has_cover || stem.contains("cover"))
+            && let Some(found) = load_raster_cover(&mut archive, &entry.href)
+        {
+            return Some(found);
+        }
+    }
+
+    // 5. First spine page fallback: cover/titlepage document or minimal-text image page
+    if let Some(first_spine) = spine_files.first()
+        && is_likely_cover_spine_page(&mut archive, first_spine)
+        && let Some(found) = extract_first_raster_image_from_xhtml(&mut archive, first_spine)
+    {
+        return Some(found);
+    }
+
+    None
+}
+
+fn is_xhtml_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".xhtml") || lower.ends_with(".html") || lower.ends_with(".htm")
+}
+
+fn is_manifest_raster_image(entry: &ManifestEntry) -> bool {
+    let mt = entry.media_type.to_ascii_lowercase();
+    if mt.starts_with("image/") {
+        return mt != "image/svg+xml";
+    }
+    let lower = entry.href.to_ascii_lowercase();
+    lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".png")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".gif")
+        || lower.ends_with(".bmp")
+}
+
+fn resolve_cover_candidate(
+    archive: &mut ZipArchive<File>,
+    zip_path: &str,
+    media_type: &str,
+) -> Option<(Vec<u8>, &'static str)> {
+    let mt_lower = media_type.to_ascii_lowercase();
+    let is_html = mt_lower.contains("html") || is_xhtml_path(zip_path);
+    if is_html {
+        return extract_first_raster_image_from_xhtml(archive, zip_path);
+    }
+    if let Some(found) = load_raster_cover(archive, zip_path) {
+        return Some(found);
+    }
+    None
+}
+
+fn load_raster_cover(
+    archive: &mut ZipArchive<File>,
+    zip_path: &str,
+) -> Option<(Vec<u8>, &'static str)> {
+    let bytes = read_zip_bytes_ci(archive, zip_path, MAX_EPUB_COVER_BYTES)?;
+    let ext = detect_raster_ext(&bytes)?;
+    Some((bytes, ext))
+}
+
+fn is_likely_cover_spine_page(archive: &mut ZipArchive<File>, xhtml_zip_path: &str) -> bool {
+    let fname = xhtml_zip_path
+        .rsplit('/')
+        .next()
+        .unwrap_or(xhtml_zip_path)
+        .to_ascii_lowercase();
+    if fname.contains("cover") || fname.contains("titlepage") {
+        return true;
+    }
+    let Some(raw) = read_zip_string_ci(archive, xhtml_zip_path) else {
+        return false;
+    };
+    let sanitized = sanitize_epub_xhtml_for_xml(&raw);
+    let Ok(doc) = Document::parse(&sanitized) else {
+        return false;
+    };
+    let Some(body) = doc.descendants().find(|n| n.tag_name().name() == "body") else {
+        return false;
+    };
+    collect_text(body).chars().count() <= 120
+}
+
+fn extract_first_raster_image_from_xhtml(
+    archive: &mut ZipArchive<File>,
+    xhtml_zip_path: &str,
+) -> Option<(Vec<u8>, &'static str)> {
+    let raw_bytes = read_zip_bytes_ci(archive, xhtml_zip_path, MAX_EPUB_COVER_XHTML_BYTES)?;
+    let raw = String::from_utf8_lossy(&raw_bytes);
+    let sanitized = sanitize_epub_xhtml_for_xml(&raw);
+    let doc = Document::parse(&sanitized).ok()?;
+    let page_dir = parent_dir(xhtml_zip_path);
+
+    for desc in doc.descendants().filter(|n| n.is_element()) {
+        let tag = desc.tag_name().name().to_ascii_lowercase();
+        let raw_ref = if tag == "img" {
+            desc.attribute("src")
+        } else if tag == "image" {
+            desc.attributes()
+                .find(|a| a.name() == "href")
+                .map(|a| a.value())
+        } else {
+            None
+        };
+        let Some(href) = raw_ref.map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let lower_href = href.to_ascii_lowercase();
+        if lower_href.starts_with("data:")
+            || lower_href.starts_with("http://")
+            || lower_href.starts_with("https://")
+        {
+            continue;
+        }
+        let resolved = resolve_zip_path(&page_dir, href);
+        if let Some(found) = load_raster_cover(archive, &resolved) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn read_zip_string_ci(archive: &mut ZipArchive<File>, zip_path: &str) -> Option<String> {
+    let bytes = read_zip_bytes_ci(archive, zip_path, MAX_EPUB_COVER_XHTML_BYTES)?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn read_zip_bytes_ci(
+    archive: &mut ZipArchive<File>,
+    zip_path: &str,
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
+    if let Ok(entry) = archive.by_name(zip_path) {
+        let mut buf = Vec::new();
+        entry.take((max_bytes + 1) as u64).read_to_end(&mut buf).ok()?;
+        if !buf.is_empty() && buf.len() <= max_bytes {
+            return Some(buf);
+        }
+        return None;
+    }
+
+    let matched_name = archive
+        .file_names()
+        .flatten()
+        .find(|name| name.eq_ignore_ascii_case(zip_path))
+        .map(|s| s.into_owned())?;
+    let entry = archive.by_name(&matched_name).ok()?;
+    let mut buf = Vec::new();
+    entry.take((max_bytes + 1) as u64).read_to_end(&mut buf).ok()?;
+    if !buf.is_empty() && buf.len() <= max_bytes {
+        Some(buf)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn detect_raster_ext(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 8 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        Some("jpg")
+    } else if bytes.len() >= 6 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        Some("gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else if bytes.len() >= 2 && &bytes[0..2] == b"BM" {
+        Some("bmp")
+    } else {
+        None
+    }
+}
 
 pub fn parse_epub(path: &Path, mut book: BookMeta) -> Result<DocumentPayload, String> {
     let file = File::open(path).map_err(|e| format!("Failed opening EPUB: {e}"))?;

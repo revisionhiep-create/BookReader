@@ -4,7 +4,7 @@
 use crate::documents::sentence_split::{MAX_SENTENCE_CHARS, split_sentences};
 use crate::documents::{handle_media_request, import_book, load_non_pdf_document, media_base_url, media_url};
 use crate::downloader::DownloadManager;
-use crate::exporter::{AudioExportSink, SleepInhibitor};
+use crate::exporter::{AudioExportSink, ExportDestination, SleepInhibitor, resolve_export_destination};
 use crate::models::{
     AppLanguage, BookFormat, Bookmark, BracketMode, ExportFormat, IgnoreRule, PauseSettings,
     PronunciationRule, QwenModelVariant, SanitizerSettings, SentenceItem, WindowState,
@@ -195,7 +195,7 @@ fn run_inner(root: &Path, live_tts: bool) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
             zw.start_file("OEBPS/content.opf", opts).map_err(|e| e.to_string())?;
             zw.write_all(
-                br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/opf/2007"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>EPUB Sample</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+                br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/opf/3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>EPUB Sample</dc:title></metadata><manifest><item id="cover-img" href="Images/cover.png" media-type="image/png" properties="cover-image"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
             )
             .map_err(|e| e.to_string())?;
             zw.start_file("OEBPS/Images/cover.png", opts).map_err(|e| e.to_string())?;
@@ -209,6 +209,14 @@ fn run_inner(root: &Path, live_tts: bool) -> Result<(), String> {
         }
         let epub_meta = import_book(&epub_src, &storage)?;
         imported_epub_id = epub_meta.id.clone();
+        let cover_fname = epub_meta
+            .cover_filename
+            .as_deref()
+            .ok_or_else(|| "EPUB cover_filename was not extracted on import".to_string())?;
+        ensure(
+            paths.cover_path(cover_fname)?.is_file(),
+            "Cached EPUB cover file missing on disk",
+        )?;
         let epub_doc = load_non_pdf_document(&paths.book_path(&epub_meta.stored_filename)?, epub_meta)?;
         ensure(epub_doc.sentences.len() >= 2, "EPUB sentence count mismatch")?;
 
@@ -404,6 +412,18 @@ fn run_inner(root: &Path, live_tts: bool) -> Result<(), String> {
         ms.finish()?;
         let mb = fs::read(&mp3).map_err(|e| e.to_string())?;
         ensure(mb.len() > 256, "Invalid MP3 output")?;
+
+        let android_dest = resolve_export_destination(
+            "content://com.android.externalstorage.documents/document/primary%3AMusic%2Fout.mp3",
+            &data_dir,
+            "st1",
+            ExportFormat::Mp3,
+            true,
+        )?;
+        ensure(
+            matches!(android_dest, ExportDestination::ContentUri { .. }),
+            "Android content:// export destination did not stage properly",
+        )?;
 
         Ok(format!("wav={}B | mp3={}B", wb.len(), mb.len()))
     })?;
