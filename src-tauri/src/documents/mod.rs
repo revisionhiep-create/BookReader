@@ -109,6 +109,62 @@ where
     storage.upsert_book(book)
 }
 
+const MAX_UPLOADED_COVER_BYTES: usize = 4 * 1024 * 1024;
+
+fn write_cover_bytes_atomically(
+    paths: &AppPaths,
+    cover_filename: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, String> {
+    let dest = paths.cover_path(cover_filename)?;
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating covers directory: {e}"))?;
+    }
+
+    let tmp = dest.with_file_name(format!("{cover_filename}.{}.tmp", uuid::Uuid::new_v4()));
+    if let Err(e) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed writing cover image: {e}"));
+    }
+    if let Err(e) = fs::rename(&tmp, &dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed finalizing cover image: {e}"));
+    }
+    Ok(dest)
+}
+
+/// Validates and atomically caches uploaded cover image bytes (used for PDF Page 1 covers).
+pub fn save_book_cover_bytes(
+    book: &mut BookMeta,
+    bytes: &[u8],
+    paths: &AppPaths,
+) -> Result<PathBuf, String> {
+    if bytes.is_empty() {
+        return Err("Cover image payload is empty".to_string());
+    }
+    if bytes.len() > MAX_UPLOADED_COVER_BYTES {
+        return Err("Cover image exceeds 4 MB limit".to_string());
+    }
+    let ext = epub::detect_raster_ext(bytes)
+        .ok_or_else(|| "Unsupported or invalid cover image format".to_string())?;
+
+    let cover_filename = format!("{}.{ext}", book.id);
+    let dest = write_cover_bytes_atomically(paths, &cover_filename, bytes)?;
+
+    if let Some(ref prev) = book.cover_filename
+        && prev != &cover_filename
+        && let Ok(prev_path) = paths.cover_path(prev)
+    {
+        let _ = fs::remove_file(prev_path);
+    }
+
+    book.cover_filename = Some(cover_filename);
+    Ok(dest)
+}
+
 /// Extracts and caches an embedded cover image into `BookReader_Data/covers/` if not already cached.
 pub fn extract_and_cache_book_cover(book: &mut BookMeta, paths: &AppPaths) -> Option<PathBuf> {
     if let Some(ref existing) = book.cover_filename
@@ -127,23 +183,7 @@ pub fn extract_and_cache_book_cover(book: &mut BookMeta, paths: &AppPaths) -> Op
     let book_file = paths.book_path(&book.stored_filename).ok()?;
     let (bytes, ext) = epub::extract_epub_cover(&book_file)?;
     let cover_filename = format!("{}.{ext}", book.id);
-    let dest = paths.cover_path(&cover_filename).ok()?;
-    if let Some(parent) = dest.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).ok()?;
-    }
-
-    let tmp = dest.with_file_name(format!("{cover_filename}.{}.tmp", uuid::Uuid::new_v4()));
-    if fs::write(&tmp, &bytes).is_err() {
-        let _ = fs::remove_file(&tmp);
-        return None;
-    }
-    if fs::rename(&tmp, &dest).is_err() {
-        let _ = fs::remove_file(&tmp);
-        return None;
-    }
-
+    let dest = write_cover_bytes_atomically(paths, &cover_filename, &bytes).ok()?;
     book.cover_filename = Some(cover_filename);
     Some(dest)
 }
@@ -711,6 +751,43 @@ mod tests {
             ],
         );
         assert!(epub::extract_epub_cover(&epub_none).is_none());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn saves_and_validates_pdf_cover_bytes_and_replaces_stale_extension() {
+        let root =
+            std::env::temp_dir().join(format!("bookreader_pdf_cover_test_{}", uuid::Uuid::new_v4()));
+        let paths = AppPaths::from_roots(root.join("appdata"), root.join("data")).unwrap();
+        let storage = Storage::load(paths.clone()).unwrap();
+
+        let pdf_src = root.join("paper.pdf");
+        fs::write(&pdf_src, b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n").unwrap();
+        let mut pdf_meta = import_book(&pdf_src, &storage).unwrap();
+        assert_eq!(pdf_meta.cover_filename, None);
+
+        // Reject empty, invalid, and oversized payloads
+        assert!(save_book_cover_bytes(&mut pdf_meta, &[], &paths).is_err());
+        assert!(save_book_cover_bytes(&mut pdf_meta, b"<html>not-an-image</html>", &paths).is_err());
+        let oversized = vec![0u8; MAX_UPLOADED_COVER_BYTES + 1];
+        assert!(save_book_cover_bytes(&mut pdf_meta, &oversized, &paths).is_err());
+        assert_eq!(pdf_meta.cover_filename, None);
+
+        // Save PNG cover
+        let png_bytes = b"\x89PNG\r\n\x1a\nPDFCOVERPNG";
+        let png_dest = save_book_cover_bytes(&mut pdf_meta, png_bytes, &paths).unwrap();
+        let expected_png_name = format!("{}.png", pdf_meta.id);
+        assert_eq!(pdf_meta.cover_filename.as_deref(), Some(expected_png_name.as_str()));
+        assert_eq!(fs::read(&png_dest).unwrap(), png_bytes);
+
+        // Saving JPEG cover replaces old PNG file and updates extension cleanly
+        let jpg_bytes = b"\xFF\xD8\xFF\xE0PDFCOVERJPG";
+        let jpg_dest = save_book_cover_bytes(&mut pdf_meta, jpg_bytes, &paths).unwrap();
+        let expected_jpg_name = format!("{}.jpg", pdf_meta.id);
+        assert_eq!(pdf_meta.cover_filename.as_deref(), Some(expected_jpg_name.as_str()));
+        assert_eq!(fs::read(&jpg_dest).unwrap(), jpg_bytes);
+        assert!(!png_dest.exists());
 
         let _ = fs::remove_dir_all(root);
     }

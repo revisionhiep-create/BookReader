@@ -35,6 +35,47 @@ interface PdfLine {
   paraBreakBefore: boolean;
 }
 
+export function computePdfCoverViewportScale(
+  pageWidth: number,
+  pageHeight: number,
+  maxEdgePx = 400,
+): number {
+  if (!Number.isFinite(pageWidth) || !Number.isFinite(pageHeight) || pageWidth <= 0 || pageHeight <= 0) {
+    return 1;
+  }
+  const longest = Math.max(pageWidth, pageHeight);
+  const raw = maxEdgePx / longest;
+  return Math.max(0.1, Math.min(2.0, raw));
+}
+
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  mime: string,
+  quality?: number,
+): Promise<Blob | null> {
+  if (typeof canvas.toBlob !== "function") {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      canvas.toBlob((blob) => resolve(blob), mime, quality);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function encodeCanvasToCoverBytes(canvas: HTMLCanvasElement): Promise<Uint8Array | null> {
+  const blob =
+    (await canvasToBlob(canvas, "image/jpeg", 0.85)) ??
+    (await canvasToBlob(canvas, "image/png"));
+  if (!blob || blob.size <= 0) {
+    return null;
+  }
+  const buf = await blob.arrayBuffer();
+  return buf.byteLength > 0 ? new Uint8Array(buf) : null;
+}
+
 export class PdfViewer {
   private container: HTMLElement;
   private viewport: HTMLElement;
@@ -74,6 +115,7 @@ export class PdfViewer {
   private renderGeneration = 0;
   private activeRenderTasks: Map<number, pdfjsLib.RenderTask> = new Map();
   private inFlightRenders: Map<number, Promise<void>> = new Map();
+  private activeCoverTask: pdfjsLib.RenderTask | null = null;
 
   constructor(
     container: HTMLElement,
@@ -105,6 +147,14 @@ export class PdfViewer {
       this.resizeTimer = undefined;
     }
     this.cancelActiveRenders();
+    if (this.activeCoverTask) {
+      try {
+        this.activeCoverTask.cancel();
+      } catch {
+        // Ignore cancellation errors on cover render tasks that already settled
+      }
+      this.activeCoverTask = null;
+    }
     this.observer?.disconnect();
     this.observer = null;
     this.resizeObserver?.disconnect();
@@ -212,6 +262,7 @@ export class PdfViewer {
     if (mountGen !== this.mountGeneration || this.pdfDoc !== doc) return;
     this.syncHighlight(extracted.newCursor);
     this.refreshVisibleHitLayers(extracted.newCursor);
+    void this.capturePdfCoverIfNeeded(doc, book, mountGen);
 
     this.lastViewportWidth = this.viewport.clientWidth;
     if (typeof ResizeObserver !== "undefined") {
@@ -239,6 +290,75 @@ export class PdfViewer {
       return fitScale * zoom;
     }
     return zoom;
+  }
+
+  private async capturePdfCoverIfNeeded(
+    doc: pdfjsLib.PDFDocumentProxy,
+    book: BookMeta,
+    mountGen: number,
+  ): Promise<void> {
+    if (book.cover_filename || doc.numPages < 1) return;
+    if (mountGen !== this.mountGeneration || this.pdfDoc !== doc) return;
+
+    const canvas = document.createElement("canvas");
+    try {
+      const page = await doc.getPage(1);
+      if (mountGen !== this.mountGeneration || this.pdfDoc !== doc) return;
+
+      const baseVp = page.getViewport({ scale: 1.0 });
+      const scale = computePdfCoverViewportScale(baseVp.width, baseVp.height, 400);
+      const vp = page.getViewport({ scale });
+
+      canvas.width = Math.max(1, Math.round(vp.width));
+      canvas.height = Math.max(1, Math.round(vp.height));
+
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      // Paint solid white background so transparent PDFs render cleanly without dark-invert or black JPEG backgrounds
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const task = page.render({ canvasContext: ctx, canvas, viewport: vp });
+      this.activeCoverTask = task;
+      try {
+        await task.promise;
+      } catch (err: unknown) {
+        if (
+          (err instanceof Error && err.name === "RenderingCancelledException") ||
+          mountGen !== this.mountGeneration
+        ) {
+          return;
+        }
+        throw err;
+      } finally {
+        if (this.activeCoverTask === task) {
+          this.activeCoverTask = null;
+        }
+      }
+
+      if (mountGen !== this.mountGeneration || this.pdfDoc !== doc) return;
+      const bytes = await encodeCanvasToCoverBytes(canvas);
+      if (!bytes || bytes.byteLength === 0) return;
+      if (mountGen !== this.mountGeneration || this.pdfDoc !== doc) return;
+
+      const updated = await invoke<BookMeta>("save_book_cover", {
+        bookId: book.id,
+        bytes: Array.from(bytes),
+      });
+      book.cover_filename = updated.cover_filename;
+      if (state.activeBook?.id === book.id) {
+        state.activeBook = { ...state.activeBook, cover_filename: updated.cover_filename };
+      }
+      state.library = state.library.map((item) =>
+        item.id === book.id ? { ...item, cover_filename: updated.cover_filename } : item,
+      );
+    } catch (err) {
+      console.warn("Failed generating PDF Page 1 cover:", err);
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   }
 
   public isReflowActive(): boolean {

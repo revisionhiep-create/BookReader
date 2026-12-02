@@ -259,6 +259,24 @@ impl Storage {
         Ok(updated)
     }
 
+    pub fn set_book_cover_filename(
+        &self,
+        book_id: &str,
+        cover_filename: Option<String>,
+    ) -> Result<BookMeta, String> {
+        let mut guard = self.write_data();
+        let mut next = guard.library.clone();
+        let book = next
+            .iter_mut()
+            .find(|b| b.id == book_id)
+            .ok_or_else(|| format!("Book not found: {book_id}"))?;
+        book.cover_filename = cover_filename;
+        let updated = book.clone();
+        write_atomic(&self.paths.library_file(), &next)?;
+        guard.library = next;
+        Ok(updated)
+    }
+
     pub fn delete_book(&self, book_id: &str) -> Result<Option<String>, String> {
         let mut guard = self.write_data();
         let mut next = guard.library.clone();
@@ -648,6 +666,61 @@ mod tests {
         let reloaded = Storage::load(paths).unwrap();
         assert!(reloaded.library().is_empty());
         assert_eq!(reloaded.settings().last_book_id, None);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn set_book_cover_filename_preserves_reading_progress_and_bookmarks() {
+        let root = std::env::temp_dir().join(format!(
+            "bookreader_cover_persist_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let paths = AppPaths::from_roots(root.join("appdata"), root.join("data")).unwrap();
+        let store = Storage::load(paths.clone()).unwrap();
+
+        let book = BookMeta {
+            id: "pdf1".to_string(),
+            title: "Paper".to_string(),
+            format: crate::models::BookFormat::Pdf,
+            stored_filename: "pdf1.pdf".to_string(),
+            original_filename: "paper.pdf".to_string(),
+            added_at: 100,
+            last_opened_at: 200,
+            current_sentence_idx: 42,
+            current_page: 7,
+            scroll_y: 345.5,
+            total_sentences: 120,
+            total_words: 1800,
+            pdf_header_ignore_pct: 0.08,
+            pdf_footer_ignore_pct: 0.05,
+            bookmarks: vec![Bookmark {
+                id: "bm1".to_string(),
+                label: "Page 7".to_string(),
+                sentence_idx: 42,
+                page: Some(7),
+                created_at: 210,
+            }],
+            cover_filename: None,
+        };
+        store.upsert_book(book).unwrap();
+
+        let updated = store
+            .set_book_cover_filename("pdf1", Some("pdf1.jpg".to_string()))
+            .unwrap();
+        assert_eq!(updated.cover_filename.as_deref(), Some("pdf1.jpg"));
+        assert_eq!(updated.current_sentence_idx, 42);
+        assert_eq!(updated.current_page, 7);
+        assert!((updated.scroll_y - 345.5).abs() < 1e-6);
+        assert_eq!(updated.bookmarks.len(), 1);
+
+        let reloaded = Storage::load(paths).unwrap();
+        let persisted = reloaded.get_book("pdf1").unwrap();
+        assert_eq!(persisted.cover_filename.as_deref(), Some("pdf1.jpg"));
+        assert_eq!(persisted.current_sentence_idx, 42);
+        assert_eq!(persisted.bookmarks.len(), 1);
+
+        assert!(store.set_book_cover_filename("missing", None).is_err());
 
         let _ = fs::remove_dir_all(root);
     }

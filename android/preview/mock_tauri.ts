@@ -721,6 +721,14 @@ export function installPreviewMock(): void {
           );
           return (library.find((b) => b.id === bookId) ?? book1) as T;
         }
+        case "save_book_cover": {
+          const bookId = String(args.bookId || "");
+          const coverFilename = `${bookId}.jpg`;
+          library = library.map((b) =>
+            b.id === bookId ? { ...b, cover_filename: coverFilename } : b,
+          );
+          return (library.find((b) => b.id === bookId) ?? book1) as T;
+        }
         case "set_sleep_timer": {
           const mode = String(args.mode || "off") as SleepTimerStatus["mode"];
           sleepTimer =

@@ -2,7 +2,10 @@
 //! via `--self-test` or `--self-test-live-tts`.
 
 use crate::documents::sentence_split::{MAX_SENTENCE_CHARS, split_sentences};
-use crate::documents::{handle_media_request, import_book, load_non_pdf_document, media_base_url, media_url};
+use crate::documents::{
+    handle_media_request, import_book, load_non_pdf_document, media_base_url, media_url,
+    save_book_cover_bytes,
+};
 use crate::downloader::DownloadManager;
 use crate::exporter::{AudioExportSink, ExportDestination, SleepInhibitor, resolve_export_destination};
 use crate::models::{
@@ -223,8 +226,16 @@ fn run_inner(root: &Path, live_tts: bool) -> Result<(), String> {
         let pdf_src = root.join("paper.pdf");
         fs::write(&pdf_src, b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n")
             .map_err(|e| e.to_string())?;
-        let pdf_meta = import_book(&pdf_src, &storage)?;
+        let mut pdf_meta = import_book(&pdf_src, &storage)?;
         imported_pdf_id = pdf_meta.id.clone();
+        let pdf_cover_path =
+            save_book_cover_bytes(&mut pdf_meta, b"\xFF\xD8\xFF\xE0SELFTESTJPG", &paths)?;
+        ensure(pdf_cover_path.is_file(), "PDF cover file missing on disk")?;
+        let persisted_pdf = storage.set_book_cover_filename(&pdf_meta.id, pdf_meta.cover_filename.clone())?;
+        ensure(
+            persisted_pdf.cover_filename == pdf_meta.cover_filename,
+            "PDF cover_filename did not persist",
+        )?;
         let with_bm = storage.add_bookmark(
             &pdf_meta.id,
             Bookmark {

@@ -2,7 +2,7 @@
 
 use crate::documents::{
     extract_and_cache_book_cover, import_book, import_book_bytes as store_imported_book_bytes,
-    load_non_pdf_document, media_base_url,
+    load_non_pdf_document, media_base_url, save_book_cover_bytes,
 };
 use crate::downloader::DownloadManager;
 use crate::exporter::ExportManager;
@@ -830,7 +830,7 @@ fn resolve_book_cover_path(storage: &Storage, book: &BookMeta) -> Option<PathBuf
     if book.format == BookFormat::Epub {
         let mut updated = book.clone();
         if let Some(path) = extract_and_cache_book_cover(&mut updated, storage.paths()) {
-            let _ = storage.upsert_book(updated);
+            let _ = storage.set_book_cover_filename(&book.id, updated.cover_filename);
             return Some(path);
         }
     }
@@ -843,6 +843,43 @@ fn remove_cached_cover(paths: &AppPaths, cover_filename: Option<&str>) {
     {
         let _ = std::fs::remove_file(p);
     }
+}
+
+#[tauri::command]
+pub async fn save_book_cover(
+    state: State<'_, AppState>,
+    book_id: String,
+    bytes: Vec<u8>,
+) -> Result<BookMeta, String> {
+    let storage = Arc::clone(&state.storage);
+    let tts = Arc::clone(&state.tts);
+    let media_keys = Arc::clone(&state.media_keys);
+    tokio::task::spawn_blocking(move || {
+        let mut book = storage
+            .get_book(&book_id)
+            .ok_or_else(|| format!("Book not found: {book_id}"))?;
+        let cover_path = save_book_cover_bytes(&mut book, &bytes, storage.paths())?;
+        let updated = storage.set_book_cover_filename(&book_id, book.cover_filename)?;
+
+        let evt = tts.current_state_event();
+        let is_active_book = evt.book_id.as_deref() == Some(book_id.as_str())
+            || storage.settings().last_book_id.as_deref() == Some(book_id.as_str());
+        if is_active_book {
+            let playing = matches!(evt.status.as_str(), "playing" | "loading");
+            let paused = evt.status == "paused";
+            media_keys.update_status(
+                Some(MediaTrackMeta {
+                    title: &updated.title,
+                    cover_path: Some(&cover_path),
+                }),
+                playing,
+                paused,
+            );
+        }
+        Ok(updated)
+    })
+    .await
+    .map_err(|e| format!("Failed joining save_book_cover task: {e}"))?
 }
 
 #[tauri::command]
@@ -862,10 +899,18 @@ pub async fn open_book(state: State<'_, AppState>, book_id: String) -> Result<Do
         let _ = storage.save_settings(settings);
 
         if book.format == BookFormat::Pdf {
+            let mut cover_path = resolve_book_cover_path(&storage, &book);
+            if book.cover_filename.is_some() && cover_path.is_none() {
+                book.cover_filename = None;
+                if let Ok(cleared) = storage.set_book_cover_filename(&book.id, None) {
+                    book = cleared;
+                }
+                cover_path = None;
+            }
             media_keys.update_status(
                 Some(MediaTrackMeta {
                     title: &book.title,
-                    cover_path: None,
+                    cover_path: cover_path.as_deref(),
                 }),
                 false,
                 false,
