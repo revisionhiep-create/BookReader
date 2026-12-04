@@ -1,7 +1,8 @@
 //! Immediate, atomic JSON persistence in `%APPDATA%\Bookreader\`.
 
 use crate::models::{
-    BookMeta, Bookmark, ClonedVoiceMeta, IgnoreRule, PronunciationRule, Settings, WindowState,
+    BookMeta, Bookmark, ClonedVoiceMeta, IgnoreRule, LibraryFolder, PronunciationRule, Settings,
+    WindowState,
 };
 use crate::paths::AppPaths;
 use serde::{Serialize, de::DeserializeOwned};
@@ -12,12 +13,21 @@ use std::path::Path;
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[derive(Debug, Clone)]
+pub struct DeleteFolderOutcome {
+    pub folders: Vec<LibraryFolder>,
+    pub library: Vec<BookMeta>,
+    pub removed_book_files: Vec<String>,
+    pub removed_cover_files: Vec<String>,
+}
+
 #[derive(Debug)]
 struct StoreData {
     settings: Settings,
     pronunciations: Vec<PronunciationRule>,
     ignore_rules: Vec<IgnoreRule>,
     library: Vec<BookMeta>,
+    folders: Vec<LibraryFolder>,
     cloned_voices: Vec<ClonedVoiceMeta>,
     window_state: Option<WindowState>,
 }
@@ -39,6 +49,23 @@ impl Storage {
         let ignore_rules: Vec<IgnoreRule> = load_or_init(&paths.ignore_rules_file(), Vec::new)?;
         let mut library: Vec<BookMeta> = load_or_init(&paths.library_file(), Vec::new)?;
         sort_library_mru(&mut library);
+        let mut folders: Vec<LibraryFolder> = load_or_init(&paths.folders_file(), Vec::new)?;
+        sort_folders_alpha(&mut folders);
+
+        let valid_folder_ids: HashSet<&str> = folders.iter().map(|f| f.id.as_str()).collect();
+        let mut library_dirty = false;
+        for book in &mut library {
+            if let Some(ref fid) = book.folder_id
+                && !valid_folder_ids.contains(fid.as_str())
+            {
+                book.folder_id = None;
+                library_dirty = true;
+            }
+        }
+        if library_dirty {
+            write_atomic(&paths.library_file(), &library)?;
+        }
+
         let cloned_voices: Vec<ClonedVoiceMeta> =
             load_or_init(&paths.cloned_voices_file(), Vec::new)?;
         let window_state: Option<WindowState> = load_optional(&paths.window_state_file())?;
@@ -50,6 +77,7 @@ impl Storage {
                 pronunciations,
                 ignore_rules,
                 library,
+                folders,
                 cloned_voices,
                 window_state,
             }),
@@ -351,6 +379,175 @@ impl Storage {
         }
         Ok(removed_files)
     }
+
+    pub fn folders(&self) -> Vec<LibraryFolder> {
+        self.read_data().folders.clone()
+    }
+
+    pub fn create_folder(&self, name: &str) -> Result<LibraryFolder, String> {
+        let trimmed = validate_folder_name(name)?;
+        let lower = trimmed.to_lowercase();
+        let mut guard = self.write_data();
+        if guard.folders.iter().any(|f| f.name.to_lowercase() == lower) {
+            return Err(format!("A folder named \"{trimmed}\" already exists"));
+        }
+        let folder = LibraryFolder {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: trimmed,
+            created_at: now_unix_secs(),
+        };
+        let mut next = guard.folders.clone();
+        next.push(folder.clone());
+        sort_folders_alpha(&mut next);
+        write_atomic(&self.paths.folders_file(), &next)?;
+        guard.folders = next;
+        Ok(folder)
+    }
+
+    pub fn rename_folder(&self, folder_id: &str, new_name: &str) -> Result<Vec<LibraryFolder>, String> {
+        let trimmed = validate_folder_name(new_name)?;
+        let lower = trimmed.to_lowercase();
+        let mut guard = self.write_data();
+        if !guard.folders.iter().any(|f| f.id == folder_id) {
+            return Err(format!("Folder not found: {folder_id}"));
+        }
+        if guard
+            .folders
+            .iter()
+            .any(|f| f.id != folder_id && f.name.to_lowercase() == lower)
+        {
+            return Err(format!("A folder named \"{trimmed}\" already exists"));
+        }
+        let mut next = guard.folders.clone();
+        if let Some(target) = next.iter_mut().find(|f| f.id == folder_id) {
+            target.name = trimmed;
+        }
+        sort_folders_alpha(&mut next);
+        write_atomic(&self.paths.folders_file(), &next)?;
+        guard.folders = next.clone();
+        Ok(next)
+    }
+
+    pub fn move_books_to_folder(
+        &self,
+        book_ids: &[String],
+        folder_id: Option<&str>,
+    ) -> Result<Vec<BookMeta>, String> {
+        let target_folder = folder_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let mut guard = self.write_data();
+        if let Some(ref fid) = target_folder
+            && !guard.folders.iter().any(|f| f.id == *fid)
+        {
+            return Err(format!("Folder not found: {fid}"));
+        }
+        if book_ids.is_empty() {
+            return Ok(guard.library.clone());
+        }
+        let target_ids: HashSet<&str> = book_ids.iter().map(String::as_str).collect();
+        let mut next = guard.library.clone();
+        let mut changed = false;
+        for book in &mut next {
+            if target_ids.contains(book.id.as_str()) && book.folder_id != target_folder {
+                book.folder_id = target_folder.clone();
+                changed = true;
+            }
+        }
+        if changed {
+            write_atomic(&self.paths.library_file(), &next)?;
+            guard.library = next.clone();
+        }
+        Ok(next)
+    }
+
+    pub fn delete_folder(
+        &self,
+        folder_id: &str,
+        delete_books: bool,
+    ) -> Result<DeleteFolderOutcome, String> {
+        let mut guard = self.write_data();
+        if !guard.folders.iter().any(|f| f.id == folder_id) {
+            return Err(format!("Folder not found: {folder_id}"));
+        }
+        let mut next_folders = guard.folders.clone();
+        next_folders.retain(|f| f.id != folder_id);
+        write_atomic(&self.paths.folders_file(), &next_folders)?;
+        guard.folders = next_folders.clone();
+
+        let mut removed_book_files = Vec::new();
+        let mut removed_cover_files = Vec::new();
+        let mut removed_book_ids: HashSet<String> = HashSet::new();
+        let mut next_library = Vec::with_capacity(guard.library.len());
+        let mut library_changed = false;
+
+        for book in &guard.library {
+            if book.folder_id.as_deref() == Some(folder_id) {
+                library_changed = true;
+                if delete_books {
+                    removed_book_ids.insert(book.id.clone());
+                    removed_book_files.push(book.stored_filename.clone());
+                    if let Some(ref cover) = book.cover_filename {
+                        removed_cover_files.push(cover.clone());
+                    }
+                } else {
+                    let mut unfiled = book.clone();
+                    unfiled.folder_id = None;
+                    next_library.push(unfiled);
+                }
+            } else {
+                next_library.push(book.clone());
+            }
+        }
+
+        if library_changed {
+            write_atomic(&self.paths.library_file(), &next_library)?;
+            guard.library = next_library.clone();
+        } else {
+            next_library = guard.library.clone();
+        }
+
+        if delete_books
+            && let Some(last_id) = guard.settings.last_book_id.as_deref()
+            && removed_book_ids.contains(last_id)
+        {
+            let mut next_settings = guard.settings.clone();
+            next_settings.last_book_id = None;
+            if let Err(err) = write_atomic(&self.paths.settings_file(), &next_settings) {
+                tracing::warn!(error = %err, "Failed clearing last_book_id after deleting folder");
+            } else {
+                guard.settings = next_settings;
+            }
+        }
+
+        Ok(DeleteFolderOutcome {
+            folders: next_folders,
+            library: next_library,
+            removed_book_files,
+            removed_cover_files,
+        })
+    }
+}
+
+fn validate_folder_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Folder name cannot be empty".to_string());
+    }
+    if trimmed.chars().count() > 80 {
+        return Err("Folder name must be 80 characters or fewer".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn sort_folders_alpha(folders: &mut [LibraryFolder]) {
+    folders.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.created_at.cmp(&b.created_at))
+    });
 }
 
 fn sort_library_mru(library: &mut [BookMeta]) {
@@ -569,6 +766,7 @@ mod tests {
             pdf_footer_ignore_pct: 0.06,
             bookmarks: Vec::new(),
             cover_filename: None,
+            folder_id: None,
         };
 
         // Seed unsorted library on disk before Storage::load
@@ -635,6 +833,7 @@ mod tests {
             pdf_footer_ignore_pct: 0.06,
             bookmarks: Vec::new(),
             cover_filename: None,
+            folder_id: None,
         };
 
         for (id, ts) in [("b1", 100), ("b2", 200), ("b3", 300)] {
@@ -702,6 +901,7 @@ mod tests {
                 created_at: 210,
             }],
             cover_filename: None,
+            folder_id: None,
         };
         store.upsert_book(book).unwrap();
 
@@ -721,6 +921,118 @@ mod tests {
         assert_eq!(persisted.bookmarks.len(), 1);
 
         assert!(store.set_book_cover_filename("missing", None).is_err());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn folders_crud_move_delete_and_orphan_cleanup_persist() {
+        let root = std::env::temp_dir().join(format!(
+            "bookreader_folders_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let paths = AppPaths::from_roots(root.join("appdata"), root.join("data")).unwrap();
+        let store = Storage::load(paths.clone()).unwrap();
+
+        let make_book = |id: &str, ts: u64, cover: Option<&str>| BookMeta {
+            id: id.to_string(),
+            title: id.to_string(),
+            format: crate::models::BookFormat::Epub,
+            stored_filename: format!("{id}.epub"),
+            original_filename: format!("{id}.epub"),
+            added_at: ts,
+            last_opened_at: ts,
+            current_sentence_idx: 0,
+            current_page: 1,
+            scroll_y: 0.0,
+            total_sentences: 10,
+            total_words: 100,
+            pdf_header_ignore_pct: 0.06,
+            pdf_footer_ignore_pct: 0.06,
+            bookmarks: Vec::new(),
+            cover_filename: cover.map(str::to_string),
+            folder_id: None,
+        };
+
+        for (id, ts, cov) in [
+            ("b1", 100, Some("b1.jpg")),
+            ("b2", 200, None),
+            ("b3", 300, Some("b3.png")),
+        ] {
+            store.upsert_book(make_book(id, ts, cov)).unwrap();
+        }
+
+        // Create folders and check alphabetical sorting + duplicate/validation guards
+        assert!(store.create_folder("   ").is_err());
+        assert!(store.create_folder(&"x".repeat(81)).is_err());
+        let sci = store.create_folder("  Sci-Fi  ").unwrap();
+        assert_eq!(sci.name, "Sci-Fi");
+        let fantasy = store.create_folder("Fantasy").unwrap();
+        assert!(store.create_folder("sci-fi").is_err());
+
+        let names: Vec<String> = store.folders().into_iter().map(|f| f.name).collect();
+        assert_eq!(names, vec!["Fantasy", "Sci-Fi"]);
+
+        // Rename folder + reject case-insensitive collision
+        assert!(store.rename_folder(&fantasy.id, "SCI-FI").is_err());
+        assert!(store.rename_folder("missing", "Other").is_err());
+        let renamed = store.rename_folder(&fantasy.id, "Adventure").unwrap();
+        assert_eq!(
+            renamed.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            vec!["Adventure", "Sci-Fi"]
+        );
+
+        // Move books into folders & unfile
+        assert!(store.move_books_to_folder(&["b1".to_string()], Some("missing")).is_err());
+        store
+            .move_books_to_folder(&["b1".to_string(), "b2".to_string()], Some(&sci.id))
+            .unwrap();
+        store
+            .move_books_to_folder(&["b3".to_string()], Some(&fantasy.id))
+            .unwrap();
+        assert_eq!(store.get_book("b1").unwrap().folder_id.as_deref(), Some(sci.id.as_str()));
+        assert_eq!(store.get_book("b2").unwrap().folder_id.as_deref(), Some(sci.id.as_str()));
+        assert_eq!(store.get_book("b3").unwrap().folder_id.as_deref(), Some(fantasy.id.as_str()));
+
+        store
+            .move_books_to_folder(&["b2".to_string()], None)
+            .unwrap();
+        assert_eq!(store.get_book("b2").unwrap().folder_id, None);
+
+        // Delete folder keeping books -> unfiles b3
+        let unfile_outcome = store.delete_folder(&fantasy.id, false).unwrap();
+        assert_eq!(unfile_outcome.folders.len(), 1);
+        assert!(unfile_outcome.removed_book_files.is_empty());
+        assert!(unfile_outcome.removed_cover_files.is_empty());
+        assert_eq!(
+            unfile_outcome
+                .library
+                .iter()
+                .find(|b| b.id == "b3")
+                .unwrap()
+                .folder_id,
+            None
+        );
+
+        // Delete folder WITH books -> deletes b1, preserves b2 & b3, clears last_book_id
+        let mut s = store.settings();
+        s.last_book_id = Some("b1".to_string());
+        store.save_settings(s).unwrap();
+
+        let del_outcome = store.delete_folder(&sci.id, true).unwrap();
+        assert!(del_outcome.folders.is_empty());
+        assert_eq!(del_outcome.removed_book_files, vec!["b1.epub".to_string()]);
+        assert_eq!(del_outcome.removed_cover_files, vec!["b1.jpg".to_string()]);
+        assert_eq!(del_outcome.library.len(), 2);
+        assert!(del_outcome.library.iter().all(|b| b.id != "b1"));
+        assert_eq!(store.settings().last_book_id, None);
+
+        // Orphan folder_id on disk is sanitized on reload
+        let mut orphan_book = make_book("b_orphan", 400, None);
+        orphan_book.folder_id = Some("deleted-folder-id".to_string());
+        store.upsert_book(orphan_book).unwrap();
+        let reloaded = Storage::load(paths).unwrap();
+        assert_eq!(reloaded.get_book("b_orphan").unwrap().folder_id, None);
 
         let _ = fs::remove_dir_all(root);
     }

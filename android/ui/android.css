@@ -756,18 +756,113 @@ html[data-platform="android"] .toc-mobile-tabs {
     grid-template-columns: 1fr auto auto;
   }
 
-  html[data-platform="android"] .book-row {
-    flex-wrap: wrap;
+  html[data-platform="android"] .library-modal-header {
+    flex-wrap: nowrap;
+    padding: 8px 12px;
+    gap: 6px;
+  }
+
+  html[data-platform="android"] .library-header-left {
+    gap: 6px;
+  }
+
+  html[data-platform="android"] .library-modal-header .icon-btn {
+    width: 38px;
+    height: 38px;
+  }
+
+  html[data-platform="android"] .library-import-btn {
+    min-height: 36px;
+    padding: 6px 10px;
+    font-size: 13px;
+    gap: 5px;
+    white-space: nowrap;
+  }
+
+  html[data-platform="android"] .library-controls-bar {
+    padding: 6px 12px;
+    gap: 6px;
+  }
+
+  html[data-platform="android"] .library-tab-btn {
+    padding: 5px 9px;
+    font-size: 12px;
+    min-height: 32px;
+  }
+
+  html[data-platform="android"] .library-sort-select {
+    max-width: 108px;
+    min-height: 34px;
+    font-size: 12px;
+    padding: 4px 6px;
+  }
+
+  html[data-platform="android"] .library-view-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  html[data-platform="android"] .library-search-bar {
+    padding: 7px 12px;
+  }
+
+  html[data-platform="android"] .library-search-wrap input {
+    min-height: 38px;
+    font-size: 13.5px;
+    padding: 7px 36px 7px 34px;
+  }
+
+  html[data-platform="android"] .library-search-clear {
+    width: 32px;
+    height: 32px;
+    right: 4px;
+  }
+
+  html[data-platform="android"] .library-breadcrumb-bar {
+    padding: 6px 12px;
+  }
+
+  html[data-platform="android"] .library-gallery-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 10px;
   }
 
-  html[data-platform="android"] .book-row .icon-btn {
-    width: 42px;
-    height: 42px;
+  html[data-platform="android"] .book-card-footer,
+  html[data-platform="android"] .folder-card-footer {
+    padding: 6px 4px 6px 7px;
+  }
+
+  html[data-platform="android"] .book-card-title,
+  html[data-platform="android"] .folder-card-name {
+    font-size: 11.5px;
+  }
+
+  html[data-platform="android"] .book-card-sub,
+  html[data-platform="android"] .folder-card-count {
+    font-size: 10.5px;
+  }
+
+  html[data-platform="android"] .library-card-menu-btn {
+    width: 28px;
+    height: 28px;
+  }
+
+  html[data-platform="android"] .book-row {
+    flex-wrap: nowrap;
+    gap: 10px;
+    padding: 8px 10px;
+  }
+
+  html[data-platform="android"] .book-row .icon-btn,
+  html[data-platform="android"] .folder-row .icon-btn {
+    width: 38px;
+    height: 38px;
   }
 
   html[data-platform="android"] .library-clear-all-row {
-    padding: 8px 14px;
+    padding: 10px 0 4px;
+    border-bottom: none;
+    background: transparent;
   }
 
   html[data-platform="android"] .library-clear-all-row .btn-danger-outline {
@@ -784,11 +879,58 @@ html[data-platform="android"] .toc-mobile-tabs {
 
   html[data-platform="android"] .library-confirm-actions {
     justify-content: flex-end;
+    flex-wrap: wrap;
   }
 
   html[data-platform="android"] .library-confirm-actions .btn-danger,
   html[data-platform="android"] .library-confirm-actions .btn-secondary {
-    min-height: 42px;
+    min-height: 40px;
+  }
+
+  html[data-platform="android"] .library-overlay-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  html[data-platform="android"] .library-overlay-sheet {
+    max-width: 100%;
+    max-height: 78dvh;
+    border-radius: 16px 16px 0 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    padding-bottom: var(--safe-bottom);
+  }
+
+  html[data-platform="android"] .library-move-option,
+  html[data-platform="android"] .library-action-menu-btn {
+    min-height: 44px;
+  }
+
+  html[data-platform="android"] .library-create-move-form input {
+    min-height: 40px;
+    font-size: 14px;
+  }
+}
+
+@media (max-width: 359.98px) {
+  html[data-platform="android"] .library-tab-btn {
+    padding: 4px 7px;
+    font-size: 11.5px;
+  }
+
+  html[data-platform="android"] .library-sort-select {
+    max-width: 82px;
+    font-size: 11.5px;
+  }
+
+  html[data-platform="android"] .library-gallery-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  html[data-platform="android"] .library-count-label {
+    display: none;
   }
 }
 
@@ -816,6 +958,11 @@ html[data-platform="android"] .toc-mobile-tabs {
 
   html[data-platform="android"] .modal-backdrop:has(.mobile-page) {
     touch-action: none;
+  }
+
+  html[data-platform="android"] .library-gallery-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
   }
 
   html[data-platform="android"] .modal-card.mobile-sheet {

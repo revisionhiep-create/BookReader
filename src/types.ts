@@ -7,6 +7,19 @@ export type BookFormat = "pdf" | "epub" | "docx" | "txt";
 export type ExportFormat = "wav" | "mp3";
 export type ExportScope = "entire_book" | "range";
 export type QwenModelVariant = "0.6b" | "1.7b";
+export type LibraryViewMode = "gallery" | "list";
+export type LibrarySortBy = "recent" | "title" | "date_added";
+
+export interface LibraryFolder {
+  id: string;
+  name: string;
+  created_at: number;
+}
+
+export interface DeleteFolderResponse {
+  folders: LibraryFolder[];
+  library: BookMeta[];
+}
 
 export interface PauseSettings {
   sentence_ms: number;
@@ -54,6 +67,8 @@ export interface Settings {
   pdf_invert_dark: boolean;
   pdf_reflow: boolean;
   last_book_id: string | null;
+  library_view_mode: LibraryViewMode;
+  library_sort_by: LibrarySortBy;
 }
 
 export interface PronunciationRule {
@@ -100,6 +115,7 @@ export interface BookMeta {
   pdf_footer_ignore_pct: number;
   bookmarks: Bookmark[];
   cover_filename?: string | null;
+  folder_id?: string | null;
 }
 
 export interface SentenceItem {
@@ -230,6 +246,7 @@ export interface AppBootstrap {
   voice_cloning_enabled?: boolean;
   settings: Settings;
   library: BookMeta[];
+  folders: LibraryFolder[];
   pronunciations: PronunciationRule[];
   ignore_rules: IgnoreRule[];
   voices: VoiceInfo[];

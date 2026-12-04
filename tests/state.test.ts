@@ -22,6 +22,7 @@ function makeBootstrap(overrides: Partial<AppBootstrap> = {}): AppBootstrap {
     platform: "windows",
     settings: structuredClone(state.settings),
     library: [],
+    folders: [],
     pronunciations: [],
     ignore_rules: [],
     voices: [],

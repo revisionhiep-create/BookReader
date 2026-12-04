@@ -12,6 +12,41 @@ pub enum BracketMode {
     Keep,
 }
 
+/// Library display layout mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LibraryViewMode {
+    #[default]
+    Gallery,
+    List,
+}
+
+/// Library book sort order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LibrarySortBy {
+    #[default]
+    Recent,
+    Title,
+    DateAdded,
+}
+
+/// A single-level folder (shelf) in the library.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LibraryFolder {
+    pub id: String,
+    pub name: String,
+    pub created_at: u64,
+}
+
+/// Response returned after deleting a library folder.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeleteFolderResponse {
+    pub folders: Vec<LibraryFolder>,
+    pub library: Vec<BookMeta>,
+}
+
 /// Supported document formats in BookReader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -346,6 +381,8 @@ pub struct Settings {
     pub pdf_invert_dark: bool,
     pub pdf_reflow: bool,
     pub last_book_id: Option<String>,
+    pub library_view_mode: LibraryViewMode,
+    pub library_sort_by: LibrarySortBy,
 }
 
 impl Default for Settings {
@@ -369,6 +406,8 @@ impl Default for Settings {
             pdf_invert_dark: true,
             pdf_reflow: false,
             last_book_id: None,
+            library_view_mode: LibraryViewMode::Gallery,
+            library_sort_by: LibrarySortBy::Recent,
         }
     }
 }
@@ -512,6 +551,7 @@ pub struct BookMeta {
     pub pdf_footer_ignore_pct: f32,
     pub bookmarks: Vec<Bookmark>,
     pub cover_filename: Option<String>,
+    pub folder_id: Option<String>,
 }
 
 impl Default for BookMeta {
@@ -533,6 +573,7 @@ impl Default for BookMeta {
             pdf_footer_ignore_pct: 0.06,
             bookmarks: Vec::new(),
             cover_filename: None,
+            folder_id: None,
         }
     }
 }
@@ -723,6 +764,7 @@ pub struct AppBootstrap {
     pub voice_cloning_enabled: bool,
     pub settings: Settings,
     pub library: Vec<BookMeta>,
+    pub folders: Vec<LibraryFolder>,
     pub pronunciations: Vec<PronunciationRule>,
     pub ignore_rules: Vec<IgnoreRule>,
     pub voices: Vec<VoiceInfo>,
@@ -852,10 +894,15 @@ mod tests {
         }
         assert_eq!(AppLanguage::from_code("xx"), None);
 
-        // Legacy Settings JSON without ui_language/tts_language deserializes with clean defaults.
+        // Legacy Settings JSON without ui_language/tts_language/library_* deserializes with clean defaults.
         let legacy: Settings = serde_json::from_str(r#"{"theme":"light","speed":1.2}"#).unwrap();
         assert_eq!(legacy.ui_language, None);
         assert_eq!(legacy.tts_language, AppLanguage::En);
         assert_eq!(legacy.theme, "light");
+        assert_eq!(legacy.library_view_mode, LibraryViewMode::Gallery);
+        assert_eq!(legacy.library_sort_by, LibrarySortBy::Recent);
+
+        let legacy_book: BookMeta = serde_json::from_str(r#"{"id":"b1","title":"Test"}"#).unwrap();
+        assert_eq!(legacy_book.folder_id, None);
     }
 }

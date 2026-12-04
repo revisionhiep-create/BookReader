@@ -9,10 +9,11 @@ use crate::exporter::ExportManager;
 use crate::media_keys::{MediaKeysBridge, MediaTrackMeta};
 use crate::models::{
     AppBootstrap, AppLanguage, AudioClipProbe, BookFormat, BookMeta, Bookmark, CloneVoiceRequest,
-    CloneVoiceResponse, DeleteClonedVoiceResponse, DocumentPayload, ExportProgressEvent,
-    ExportRequest, IgnoreRule, LanguageModelStatus, PronunciationRule, QwenModelStatus,
-    QwenModelVariant, QwenVariantStatus, SentenceItem, SetQwenVariantResponse,
-    SetTtsLanguageResponse, Settings, SleepTimerStatus, TtsStateEvent, VoiceInfo,
+    CloneVoiceResponse, DeleteClonedVoiceResponse, DeleteFolderResponse, DocumentPayload,
+    ExportProgressEvent, ExportRequest, IgnoreRule, LanguageModelStatus, LibraryFolder,
+    PronunciationRule, QwenModelStatus, QwenModelVariant, QwenVariantStatus, SentenceItem,
+    SetQwenVariantResponse, SetTtsLanguageResponse, Settings, SleepTimerStatus, TtsStateEvent,
+    VoiceInfo,
 };
 use crate::paths::AppPaths;
 use crate::sleep_timer::SleepTimer;
@@ -138,6 +139,7 @@ fn build_bootstrap(storage: &Storage, tts: &TtsController) -> AppBootstrap {
         voice_cloning_enabled,
         settings,
         library: storage.library(),
+        folders: storage.folders(),
         pronunciations: storage.pronunciations(),
         ignore_rules: storage.ignore_rules(),
         voices: list_voices_with_status(paths, &cloned),
@@ -782,8 +784,30 @@ pub fn import_rules_json(
     Ok(added)
 }
 
+fn assign_imported_book_folder(
+    storage: &Storage,
+    book: BookMeta,
+    folder_id: Option<String>,
+) -> BookMeta {
+    let Some(fid) = folder_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+        return book;
+    };
+    if storage
+        .move_books_to_folder(std::slice::from_ref(&book.id), Some(&fid))
+        .is_ok()
+        && let Some(updated) = storage.get_book(&book.id)
+    {
+        return updated;
+    }
+    book
+}
+
 #[tauri::command]
-pub async fn import_book_file(state: State<'_, AppState>, path: String) -> Result<BookMeta, String> {
+pub async fn import_book_file(
+    state: State<'_, AppState>,
+    path: String,
+    folder_id: Option<String>,
+) -> Result<BookMeta, String> {
     let storage = Arc::clone(&state.storage);
     tokio::task::spawn_blocking(move || {
         #[cfg(target_os = "android")]
@@ -800,9 +824,10 @@ pub async fn import_book_file(state: State<'_, AppState>, path: String) -> Resul
             } else {
                 let _ = std::fs::remove_file(&copied);
             }
-            return res;
+            return res.map(|book| assign_imported_book_folder(&storage, book, folder_id));
         }
         import_book(Path::new(&path), &storage)
+            .map(|book| assign_imported_book_folder(&storage, book, folder_id))
     })
     .await
     .map_err(|e| format!("Failed joining book import task: {e}"))?
@@ -813,11 +838,15 @@ pub async fn import_book_bytes(
     state: State<'_, AppState>,
     filename: String,
     bytes: Vec<u8>,
+    folder_id: Option<String>,
 ) -> Result<BookMeta, String> {
     let storage = Arc::clone(&state.storage);
-    tokio::task::spawn_blocking(move || store_imported_book_bytes(&filename, &bytes, &storage))
-        .await
-        .map_err(|e| format!("Failed joining book byte import task: {e}"))?
+    tokio::task::spawn_blocking(move || {
+        store_imported_book_bytes(&filename, &bytes, &storage)
+            .map(|book| assign_imported_book_folder(&storage, book, folder_id))
+    })
+    .await
+    .map_err(|e| format!("Failed joining book byte import task: {e}"))?
 }
 
 fn resolve_book_cover_path(storage: &Storage, book: &BookMeta) -> Option<PathBuf> {
@@ -1115,6 +1144,59 @@ pub fn clear_library(state: State<'_, AppState>) -> Result<Vec<BookMeta>, String
         }
     }
     Ok(state.storage.library())
+}
+
+#[tauri::command]
+pub fn create_folder(state: State<'_, AppState>, name: String) -> Result<LibraryFolder, String> {
+    state.storage.create_folder(&name)
+}
+
+#[tauri::command]
+pub fn rename_folder(
+    state: State<'_, AppState>,
+    folder_id: String,
+    name: String,
+) -> Result<Vec<LibraryFolder>, String> {
+    state.storage.rename_folder(&folder_id, &name)
+}
+
+#[tauri::command]
+pub fn delete_folder(
+    state: State<'_, AppState>,
+    folder_id: String,
+    delete_books: bool,
+) -> Result<DeleteFolderResponse, String> {
+    if delete_books
+        && let Some(active_id) = state.tts.current_state_event().book_id
+        && let Some(active_book) = state.storage.get_book(&active_id)
+        && active_book.folder_id.as_deref() == Some(folder_id.as_str())
+    {
+        state.tts.stop();
+    }
+    let outcome = state.storage.delete_folder(&folder_id, delete_books)?;
+    for filename in outcome.removed_book_files {
+        if let Ok(p) = state.storage.paths().book_path(&filename) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    for cover in outcome.removed_cover_files {
+        remove_cached_cover(state.storage.paths(), Some(&cover));
+    }
+    Ok(DeleteFolderResponse {
+        folders: outcome.folders,
+        library: outcome.library,
+    })
+}
+
+#[tauri::command]
+pub fn move_books_to_folder(
+    state: State<'_, AppState>,
+    book_ids: Vec<String>,
+    folder_id: Option<String>,
+) -> Result<Vec<BookMeta>, String> {
+    state
+        .storage
+        .move_books_to_folder(&book_ids, folder_id.as_deref())
 }
 
 #[tauri::command]

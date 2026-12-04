@@ -14,7 +14,9 @@ import { renderExportModal } from "./components/export_modal";
 import {
   cleanupLibraryModal,
   clearLibrarySelection,
+  closeLibrarySubdialog,
   hasLibrarySelection,
+  hasLibrarySubdialog,
   pickAndImportBook,
   renderLibraryModal,
   resetLibrarySearch,
@@ -927,6 +929,7 @@ async function initApp(): Promise<void> {
   state.bootstrap = boot;
   state.settings = boot.settings;
   state.library = sortLibraryByRecent(boot.library);
+  state.folders = boot.folders ?? [];
   state.pronunciations = boot.pronunciations;
   state.ignoreRules = boot.ignore_rules;
   state.voices = boot.voices;
@@ -1145,6 +1148,10 @@ window.addEventListener("keydown", (e) => {
   }
 
   if (e.key === "Escape") {
+    if (state.activeModal === "library" && hasLibrarySubdialog()) {
+      closeLibrarySubdialog();
+      return;
+    }
     if (state.activeModal === "library" && hasLibrarySelection()) {
       clearLibrarySelection();
       return;

@@ -92,6 +92,7 @@ where
         pdf_footer_ignore_pct: settings.default_pdf_footer_ignore_pct,
         bookmarks: Vec::new(),
         cover_filename: None,
+        folder_id: None,
     };
 
     // For EPUB/DOCX/TXT, parse immediately to populate metadata (title, sentence & word counts)
@@ -264,6 +265,20 @@ pub fn handle_media_request(
     let Some(book) = storage.get_book(book_id) else {
         return error_response(StatusCode::NOT_FOUND, "Book not found");
     };
+
+    if kind == "cover" {
+        let Some(ref cover_name) = book.cover_filename else {
+            return error_response(StatusCode::NOT_FOUND, "Book has no cover");
+        };
+        if !inner_path.is_empty() && percent_decode_path(inner_path) != *cover_name {
+            return error_response(StatusCode::NOT_FOUND, "Cover not found");
+        }
+        let Ok(cover_path) = paths.cover_path(cover_name) else {
+            return error_response(StatusCode::BAD_REQUEST, "Invalid cover path");
+        };
+        return serve_cover_file(&cover_path, request);
+    }
+
     let Ok(file_path) = paths.book_path(&book.stored_filename) else {
         return error_response(StatusCode::BAD_REQUEST, "Invalid book path");
     };
@@ -273,6 +288,34 @@ pub fn handle_media_request(
         "epub" | "docx" => serve_zip_entry(&file_path, inner_path),
         _ => error_response(StatusCode::NOT_FOUND, "Unknown media kind"),
     }
+}
+
+fn serve_cover_file(path: &Path, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let Ok(meta) = fs::metadata(path) else {
+        return error_response(StatusCode::NOT_FOUND, "Cover file missing");
+    };
+    if !meta.is_file() {
+        return error_response(StatusCode::NOT_FOUND, "Cover file missing");
+    }
+    let total_len = meta.len();
+    let mime = guess_mime(path.to_str().unwrap_or(""));
+    let is_head = request.method() == tauri::http::Method::HEAD;
+    let buf = if is_head {
+        Vec::new()
+    } else {
+        match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "Read error"),
+        }
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, total_len.to_string())
+        .header(header::CACHE_CONTROL, "max-age=3600")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .body(buf)
+        .unwrap()
 }
 
 fn serve_file_with_ranges(path: &Path, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
@@ -788,6 +831,84 @@ mod tests {
         assert_eq!(pdf_meta.cover_filename.as_deref(), Some(expected_jpg_name.as_str()));
         assert_eq!(fs::read(&jpg_dest).unwrap(), jpg_bytes);
         assert!(!png_dest.exists());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn handle_media_request_serves_cached_covers_and_rejects_mismatches() {
+        let root = std::env::temp_dir().join(format!(
+            "bookreader_media_cover_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let paths = AppPaths::from_roots(root.join("appdata"), root.join("data")).unwrap();
+        let storage = Storage::load(paths.clone()).unwrap();
+
+        let pdf_src = root.join("cover_test.pdf");
+        fs::write(&pdf_src, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let mut book = import_book(&pdf_src, &storage).unwrap();
+
+        // Missing cover -> 404
+        let req_missing = Request::builder()
+            .method("GET")
+            .uri(format!("http://bookmedia.localhost/cover/{}/none.jpg", book.id))
+            .body(Vec::new())
+            .unwrap();
+        assert_eq!(
+            handle_media_request(&paths, &storage, &req_missing).status(),
+            StatusCode::NOT_FOUND
+        );
+
+        let jpg_bytes = b"\xFF\xD8\xFF\xE0COVERDATA";
+        save_book_cover_bytes(&mut book, jpg_bytes, &paths).unwrap();
+        let cover_name = book.cover_filename.clone().unwrap();
+        storage
+            .set_book_cover_filename(&book.id, Some(cover_name.clone()))
+            .unwrap();
+
+        // Valid GET cover
+        let req_ok = Request::builder()
+            .method("GET")
+            .uri(format!(
+                "http://bookmedia.localhost/cover/{}/{}",
+                book.id, cover_name
+            ))
+            .body(Vec::new())
+            .unwrap();
+        let res_ok = handle_media_request(&paths, &storage, &req_ok);
+        assert_eq!(res_ok.status(), StatusCode::OK);
+        assert_eq!(
+            res_ok.headers().get(header::CONTENT_TYPE).unwrap(),
+            "image/jpeg"
+        );
+        assert_eq!(res_ok.body(), jpg_bytes);
+
+        // Valid HEAD cover
+        let req_head = Request::builder()
+            .method("HEAD")
+            .uri(format!(
+                "http://bookmedia.localhost/cover/{}/{}",
+                book.id, cover_name
+            ))
+            .body(Vec::new())
+            .unwrap();
+        let res_head = handle_media_request(&paths, &storage, &req_head);
+        assert_eq!(res_head.status(), StatusCode::OK);
+        assert!(res_head.body().is_empty());
+
+        // Wrong cover filename -> 404
+        let req_wrong = Request::builder()
+            .method("GET")
+            .uri(format!(
+                "http://bookmedia.localhost/cover/{}/other.png",
+                book.id
+            ))
+            .body(Vec::new())
+            .unwrap();
+        assert_eq!(
+            handle_media_request(&paths, &storage, &req_wrong).status(),
+            StatusCode::NOT_FOUND
+        );
 
         let _ = fs::remove_dir_all(root);
     }

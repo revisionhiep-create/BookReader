@@ -296,6 +296,10 @@ impl AppPaths {
         self.appdata_dir.join("library.json")
     }
 
+    pub fn folders_file(&self) -> PathBuf {
+        self.appdata_dir.join("folders.json")
+    }
+
     pub fn cloned_voices_file(&self) -> PathBuf {
         self.appdata_dir.join("cloned_voices.json")
     }

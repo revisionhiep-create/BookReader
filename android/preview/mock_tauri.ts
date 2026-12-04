@@ -4,9 +4,11 @@ import type {
   AppBootstrap,
   AppLanguage,
   BookMeta,
+  DeleteFolderResponse,
   DocumentPayload,
   IgnoreRule,
   LanguageModelStatus,
+  LibraryFolder,
   PronunciationRule,
   SentenceItem,
   SetTtsLanguageResponse,
@@ -268,7 +270,16 @@ export function installPreviewMock(): void {
     bookmarks: [],
   };
 
-  let library: BookMeta[] = [book1, book2, book3, book4];
+  let folders: LibraryFolder[] = [
+    { id: "folder-fantasy", name: "Fantasy", created_at: 1759500000 },
+    { id: "folder-tech", name: "Tech Notes", created_at: 1759600000 },
+  ];
+  let library: BookMeta[] = [
+    { ...book1, folder_id: "folder-fantasy" },
+    { ...book2, folder_id: "folder-tech" },
+    { ...book3, folder_id: "folder-fantasy" },
+    { ...book4, folder_id: null },
+  ];
   let voices = buildSampleVoices();
   let pronunciations: PronunciationRule[] = [
     {
@@ -341,6 +352,8 @@ export function installPreviewMock(): void {
     pdf_invert_dark: true,
     pdf_reflow: false,
     last_book_id: book1.id,
+    library_view_mode: "gallery",
+    library_sort_by: "recent",
   };
 
   let sleepTimer: SleepTimerStatus = { active: false, mode: "off", remaining_sec: null };
@@ -496,6 +509,7 @@ export function installPreviewMock(): void {
             voice_cloning_enabled: false,
             settings,
             library,
+            folders,
             pronunciations,
             ignore_rules: ignoreRules,
             voices,
@@ -704,6 +718,64 @@ export function installPreviewMock(): void {
           simWordIdx = 0;
           return library as T;
         }
+        case "create_folder": {
+          const name = String(args.name || "").trim();
+          if (!name) throw new Error("Folder name cannot be empty");
+          if (folders.some((f) => f.name.toLowerCase() === name.toLowerCase())) {
+            throw new Error(`A folder named "${name}" already exists`);
+          }
+          const created: LibraryFolder = {
+            id: `folder-${Date.now()}`,
+            name,
+            created_at: Math.floor(Date.now() / 1000),
+          };
+          folders = [...folders, created].sort((a, b) => a.name.localeCompare(b.name));
+          return created as T;
+        }
+        case "rename_folder": {
+          const folderId = String(args.folderId || "");
+          const name = String(args.name || "").trim();
+          if (!name) throw new Error("Folder name cannot be empty");
+          if (folders.some((f) => f.id !== folderId && f.name.toLowerCase() === name.toLowerCase())) {
+            throw new Error(`A folder named "${name}" already exists`);
+          }
+          folders = folders
+            .map((f) => (f.id === folderId ? { ...f, name } : f))
+            .sort((a, b) => a.name.localeCompare(b.name));
+          return folders as T;
+        }
+        case "delete_folder": {
+          const folderId = String(args.folderId || "");
+          const deleteBooks = Boolean(args.deleteBooks);
+          folders = folders.filter((f) => f.id !== folderId);
+          if (deleteBooks) {
+            const removedActive = library.some(
+              (b) => b.folder_id === folderId && b.id === activeBookId,
+            );
+            library = library.filter((b) => b.folder_id !== folderId);
+            if (removedActive) {
+              stopSim();
+              playing = false;
+              simPlaybackMs = 0;
+              simWordIdx = 0;
+            }
+          } else {
+            library = library.map((b) =>
+              b.folder_id === folderId ? { ...b, folder_id: null } : b,
+            );
+          }
+          const res: DeleteFolderResponse = { folders, library };
+          return res as T;
+        }
+        case "move_books_to_folder": {
+          const ids = new Set(Array.isArray(args.bookIds) ? args.bookIds.map(String) : []);
+          const folderId =
+            typeof args.folderId === "string" && args.folderId.trim().length > 0
+              ? args.folderId.trim()
+              : null;
+          library = library.map((b) => (ids.has(b.id) ? { ...b, folder_id: folderId } : b));
+          return library as T;
+        }
         case "set_pdf_sentences": {
           const bookId = String(args.bookId || "");
           const count = Array.isArray(args.sentences) ? args.sentences.length : 0;
@@ -741,6 +813,10 @@ export function installPreviewMock(): void {
         }
         case "import_book_bytes": {
           const filename = String(args.filename || "Imported.txt");
+          const folderId =
+            typeof args.folderId === "string" && args.folderId.trim().length > 0
+              ? args.folderId.trim()
+              : null;
           const created: BookMeta = {
             id: `imported-${Date.now()}`,
             title: filename.replace(/\.[^.]+$/, ""),
@@ -757,6 +833,7 @@ export function installPreviewMock(): void {
             pdf_header_ignore_pct: 0.06,
             pdf_footer_ignore_pct: 0.06,
             bookmarks: [],
+            folder_id: folderId,
           };
           library = [created, ...library];
           return created as T;

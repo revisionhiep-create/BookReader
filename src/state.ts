@@ -8,6 +8,7 @@ import type {
   DownloadProgressEvent,
   ExportProgressEvent,
   IgnoreRule,
+  LibraryFolder,
   PronunciationRule,
   SentenceItem,
   Settings,
@@ -21,6 +22,7 @@ export interface ClientState {
   bootstrap: AppBootstrap | null;
   settings: Settings;
   library: BookMeta[];
+  folders: LibraryFolder[];
   pronunciations: PronunciationRule[];
   ignoreRules: IgnoreRule[];
   voices: VoiceInfo[];
@@ -86,12 +88,15 @@ const DEFAULT_SETTINGS: Settings = {
   pdf_invert_dark: true,
   pdf_reflow: false,
   last_book_id: null,
+  library_view_mode: "gallery",
+  library_sort_by: "recent",
 };
 
 export const state: ClientState = {
   bootstrap: null,
   settings: structuredClone(DEFAULT_SETTINGS),
   library: [],
+  folders: [],
   pronunciations: [],
   ignoreRules: [],
   voices: [],
