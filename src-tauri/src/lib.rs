@@ -131,6 +131,7 @@ pub fn run() {
             commands::import_book_file,
             commands::import_book_bytes,
             commands::save_book_cover,
+            commands::ensure_epub_covers,
             commands::open_book,
             commands::set_pdf_sentences,
             commands::update_pdf_margins,

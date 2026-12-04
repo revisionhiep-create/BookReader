@@ -70,11 +70,22 @@ DMG_PATH="$DIST_DIR/$DMG_NAME"
 rm -f "$DMG_PATH"
 
 echo "==> Packaging portable DMG at $DMG_PATH"
-hdiutil create \
-  -volname "BookReader Portable" \
-  -srcfolder "$STAGE_DIR" \
-  -ov \
-  -format UDZO \
-  "$DMG_PATH"
+for attempt in 1 2 3 4 5; do
+  rm -f "$DMG_PATH"
+  if hdiutil create \
+    -volname "BookReader Portable" \
+    -srcfolder "$STAGE_DIR" \
+    -ov \
+    -format UDZO \
+    "$DMG_PATH"; then
+    break
+  fi
+  if [[ "$attempt" -eq 5 ]]; then
+    echo "ERROR: hdiutil create failed after 5 attempts" >&2
+    exit 1
+  fi
+  echo "hdiutil create failed (attempt $attempt/5); retrying in 4s..."
+  sleep 4
+done
 
 ls -lh "$DMG_PATH"

@@ -76,6 +76,159 @@ export async function encodeCanvasToCoverBytes(canvas: HTMLCanvasElement): Promi
   return buf.byteLength > 0 ? new Uint8Array(buf) : null;
 }
 
+async function renderAndSavePdfPage1Cover(
+  doc: pdfjsLib.PDFDocumentProxy,
+  book: BookMeta,
+  maxEdgePx: number,
+  isCancelled: () => boolean,
+  onTaskChange?: (task: pdfjsLib.RenderTask | null) => void,
+): Promise<BookMeta | null> {
+  if (book.cover_filename || doc.numPages < 1 || isCancelled()) {
+    return null;
+  }
+
+  const canvas = document.createElement("canvas");
+  let page: pdfjsLib.PDFPageProxy | null = null;
+  try {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+
+    page = await doc.getPage(1);
+    if (isCancelled()) return null;
+
+    const baseVp = page.getViewport({ scale: 1.0 });
+    const scale = computePdfCoverViewportScale(baseVp.width, baseVp.height, maxEdgePx);
+    const vp = page.getViewport({ scale });
+
+    canvas.width = Math.max(1, Math.round(vp.width));
+    canvas.height = Math.max(1, Math.round(vp.height));
+
+    // Paint solid white background so transparent PDFs render cleanly without dark-invert or black JPEG backgrounds
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const task = page.render({ canvasContext: ctx, canvas, viewport: vp });
+    onTaskChange?.(task);
+    try {
+      await task.promise;
+    } catch (err: unknown) {
+      if (
+        (err instanceof Error && err.name === "RenderingCancelledException") ||
+        isCancelled()
+      ) {
+        return null;
+      }
+      throw err;
+    } finally {
+      onTaskChange?.(null);
+    }
+
+    if (isCancelled()) return null;
+    const bytes = await encodeCanvasToCoverBytes(canvas);
+    if (!bytes || bytes.byteLength === 0 || isCancelled()) {
+      return null;
+    }
+
+    const updated = await invoke<BookMeta>("save_book_cover", {
+      bookId: book.id,
+      bytes: Array.from(bytes),
+    });
+    book.cover_filename = updated.cover_filename;
+    if (state.activeBook?.id === book.id) {
+      state.activeBook = { ...state.activeBook, cover_filename: updated.cover_filename };
+    }
+    state.library = state.library.map((item) =>
+      item.id === book.id ? { ...item, cover_filename: updated.cover_filename } : item,
+    );
+    return updated;
+  } finally {
+    try {
+      page?.cleanup();
+    } catch {
+      // Ignore cleanup errors on already-destroyed pages
+    }
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+export async function generateAndSavePdfCover(
+  book: BookMeta,
+  isCancelled?: () => boolean,
+): Promise<BookMeta | null> {
+  if (book.format !== "pdf" || book.cover_filename || isCancelled?.()) {
+    return null;
+  }
+
+  const probeCanvas = document.createElement("canvas");
+  let has2dContext = false;
+  try {
+    has2dContext = Boolean(probeCanvas.getContext("2d"));
+  } catch {
+    has2dContext = false;
+  } finally {
+    probeCanvas.width = 0;
+    probeCanvas.height = 0;
+  }
+  if (!has2dContext) {
+    return null;
+  }
+
+  const mediaBase = (state.bootstrap?.media_base_url ?? "http://bookmedia.localhost").replace(
+    /\/+$/,
+    "",
+  );
+  const url = `${mediaBase}/book/${encodeURIComponent(book.id)}`;
+  const task = pdfjsLib.getDocument({
+    url,
+    disableAutoFetch: true,
+    disableStream: true,
+  });
+  let doc: pdfjsLib.PDFDocumentProxy | null = null;
+  let activeRenderTask: pdfjsLib.RenderTask | null = null;
+
+  try {
+    doc = await task.promise;
+    if (isCancelled?.()) {
+      return null;
+    }
+    return await renderAndSavePdfPage1Cover(
+      doc,
+      book,
+      360,
+      () => Boolean(isCancelled?.()),
+      (renderTask) => {
+        activeRenderTask = renderTask;
+      },
+    );
+  } catch (err) {
+    if (!isCancelled?.()) {
+      console.warn("Failed generating background PDF Page 1 cover:", err);
+    }
+    return null;
+  } finally {
+    if (activeRenderTask) {
+      try {
+        (activeRenderTask as pdfjsLib.RenderTask).cancel();
+      } catch {
+        // Ignore cancellation errors on settled render tasks
+      }
+    }
+    if (doc) {
+      try {
+        await doc.cleanup();
+      } catch {
+        // Ignore document cleanup errors
+      }
+    }
+    try {
+      await task.destroy();
+    } catch {
+      // Ignore task destroy errors
+    }
+  }
+}
+
 export class PdfViewer {
   private container: HTMLElement;
   private viewport: HTMLElement;
@@ -297,67 +450,18 @@ export class PdfViewer {
     book: BookMeta,
     mountGen: number,
   ): Promise<void> {
-    if (book.cover_filename || doc.numPages < 1) return;
-    if (mountGen !== this.mountGeneration || this.pdfDoc !== doc) return;
-
-    const canvas = document.createElement("canvas");
     try {
-      const page = await doc.getPage(1);
-      if (mountGen !== this.mountGeneration || this.pdfDoc !== doc) return;
-
-      const baseVp = page.getViewport({ scale: 1.0 });
-      const scale = computePdfCoverViewportScale(baseVp.width, baseVp.height, 400);
-      const vp = page.getViewport({ scale });
-
-      canvas.width = Math.max(1, Math.round(vp.width));
-      canvas.height = Math.max(1, Math.round(vp.height));
-
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-
-      // Paint solid white background so transparent PDFs render cleanly without dark-invert or black JPEG backgrounds
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-      const task = page.render({ canvasContext: ctx, canvas, viewport: vp });
-      this.activeCoverTask = task;
-      try {
-        await task.promise;
-      } catch (err: unknown) {
-        if (
-          (err instanceof Error && err.name === "RenderingCancelledException") ||
-          mountGen !== this.mountGeneration
-        ) {
-          return;
-        }
-        throw err;
-      } finally {
-        if (this.activeCoverTask === task) {
-          this.activeCoverTask = null;
-        }
-      }
-
-      if (mountGen !== this.mountGeneration || this.pdfDoc !== doc) return;
-      const bytes = await encodeCanvasToCoverBytes(canvas);
-      if (!bytes || bytes.byteLength === 0) return;
-      if (mountGen !== this.mountGeneration || this.pdfDoc !== doc) return;
-
-      const updated = await invoke<BookMeta>("save_book_cover", {
-        bookId: book.id,
-        bytes: Array.from(bytes),
-      });
-      book.cover_filename = updated.cover_filename;
-      if (state.activeBook?.id === book.id) {
-        state.activeBook = { ...state.activeBook, cover_filename: updated.cover_filename };
-      }
-      state.library = state.library.map((item) =>
-        item.id === book.id ? { ...item, cover_filename: updated.cover_filename } : item,
+      await renderAndSavePdfPage1Cover(
+        doc,
+        book,
+        400,
+        () => mountGen !== this.mountGeneration || this.pdfDoc !== doc,
+        (task) => {
+          this.activeCoverTask = task;
+        },
       );
     } catch (err) {
       console.warn("Failed generating PDF Page 1 cover:", err);
-    } finally {
-      canvas.width = 0;
-      canvas.height = 0;
     }
   }
 

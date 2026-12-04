@@ -9,6 +9,7 @@ import {
   hasLibrarySelection,
   hasLibrarySubdialog,
   renderLibraryModal,
+  resetCoverBackfillCache,
   resetLibrarySearch,
   sortFoldersAlpha,
   sortLibraryBooks,
@@ -60,6 +61,7 @@ describe("library_modal helpers and UI", () => {
       library_sort_by: "recent",
     };
     resetLibrarySearch();
+    resetCoverBackfillCache();
   });
 
   afterEach(() => {
@@ -387,5 +389,87 @@ describe("library_modal helpers and UI", () => {
     expect(host.querySelector("#btn-import-book")?.textContent?.trim()).toBe("Import");
     expect(host.querySelector("#library-list-host #btn-library-clear-all")).not.toBeNull();
     expect(host.querySelector("#library-action-host #btn-library-clear-all")).toBeNull();
+  });
+
+  it("backfills missing EPUB covers in-place without losing scroll position or re-requesting checked books", async () => {
+    const legacyWithCover = makeBook({
+      id: "legacy-1",
+      title: "Older Book With Cover",
+      format: "epub",
+      cover_filename: null,
+    });
+    const legacyNoCover = makeBook({
+      id: "legacy-2",
+      title: "Older Book Without Cover",
+      format: "epub",
+      cover_filename: null,
+    });
+    state.library = [legacyWithCover, legacyNoCover];
+    state.activeModal = "library";
+
+    const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "update_settings") {
+        return args?.settings;
+      }
+      if (cmd === "ensure_epub_covers") {
+        const ids = (args?.bookIds as string[]) ?? [];
+        if (ids.includes("legacy-1")) {
+          return [{ ...legacyWithCover, cover_filename: "legacy-1.jpg" }];
+        }
+        return [];
+      }
+      return undefined;
+    });
+
+    window.__BOOKREADER_MOCK__ = {
+      invoke: invokeMock as NonNullable<typeof window.__BOOKREADER_MOCK__>["invoke"],
+      listen: vi.fn().mockResolvedValue(() => {}),
+      openDialog: vi.fn().mockResolvedValue(null),
+      saveDialog: vi.fn().mockResolvedValue(null),
+    };
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    renderLibraryModal(host, {
+      onOpenBook: vi.fn().mockResolvedValue(undefined),
+      onClose: vi.fn(),
+      onLibraryChanged: vi.fn(),
+    });
+
+    const listHost = host.querySelector<HTMLElement>("#library-list-host")!;
+    listHost.scrollTop = 240;
+
+    await vi.waitFor(() =>
+      expect(
+        host.querySelector(".book-card[data-book-id='legacy-1'] img.book-cover-img"),
+      ).not.toBeNull(),
+    );
+
+    expect(
+      host
+        .querySelector(".book-card[data-book-id='legacy-1'] img.book-cover-img")!
+        .getAttribute("src"),
+    ).toBe("http://bookmedia.localhost/cover/legacy-1/legacy-1.jpg");
+    expect(
+      host.querySelector(".book-card[data-book-id='legacy-2'] img.book-cover-img"),
+    ).toBeNull();
+    expect(listHost.scrollTop).toBe(240);
+    expect(state.library.find((b) => b.id === "legacy-1")?.cover_filename).toBe("legacy-1.jpg");
+
+    const callsAfterFirstPass = invokeMock.mock.calls.filter(
+      ([cmd]) => cmd === "ensure_epub_covers",
+    ).length;
+    expect(callsAfterFirstPass).toBe(1);
+
+    // Re-rendering (e.g. toggling to List mode) should not re-probe legacy-2
+    host.querySelector<HTMLButtonElement>("#btn-view-list")!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    const callsAfterSwitch = invokeMock.mock.calls.filter(
+      ([cmd]) => cmd === "ensure_epub_covers",
+    ).length;
+    expect(callsAfterSwitch).toBe(1);
+    expect(
+      host.querySelector(".book-row[data-book-id='legacy-1'] img.book-cover-img"),
+    ).not.toBeNull();
   });
 });

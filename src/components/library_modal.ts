@@ -9,6 +9,7 @@ import type {
   LibrarySortBy,
   LibraryViewMode,
 } from "../types";
+import { generateAndSavePdfCover } from "./pdf_viewer";
 import { escapeAttr, escapeHtml } from "./sidebar";
 
 export interface LibraryHandlers {
@@ -40,11 +41,14 @@ let inlinePanel: InlinePanelState = null;
 let overlayPanel: OverlayPanelState = null;
 
 const selectedBookIds = new Set<string>();
+const coverBackfillAttempted = new Set<string>();
 let lastSelectedBookId: string | null = null;
 let focusedBookId: string | null = null;
 let deletingBooks = false;
 let confirmingClearAll = false;
 let folderOpBusy = false;
+let coverBackfillGen = 0;
+let coverBackfillRunning = false;
 
 let lastContainer: HTMLElement | null = null;
 let lastHandlers: LibraryHandlers | null = null;
@@ -61,6 +65,12 @@ export function cleanupLibraryModal(): void {
   inlinePanel = null;
   overlayPanel = null;
   folderOpBusy = false;
+  coverBackfillGen++;
+  coverBackfillRunning = false;
+}
+
+export function resetCoverBackfillCache(): void {
+  coverBackfillAttempted.clear();
 }
 
 export function hasLibrarySelection(): boolean {
@@ -301,6 +311,7 @@ function handleDeletedBooksState(deletedIds: string[], handlers: LibraryHandlers
   const deletedSet = new Set(deletedIds);
   for (const id of deletedIds) {
     selectedBookIds.delete(id);
+    coverBackfillAttempted.delete(id);
   }
   if (lastSelectedBookId && deletedSet.has(lastSelectedBookId)) {
     lastSelectedBookId = null;
@@ -584,6 +595,133 @@ async function performCreateAndMove(
   }
 }
 
+function applyBookCoverToDom(container: HTMLElement, book: BookMeta): void {
+  const coverUrl = getBookCoverUrl(book);
+  if (!coverUrl) return;
+  const listHost = container.querySelector<HTMLElement>("#library-list-host");
+  if (!listHost) return;
+
+  listHost
+    .querySelectorAll<HTMLElement>(".book-cover-visual[data-cover-book-id]")
+    .forEach((visual) => {
+      if (visual.dataset.coverBookId !== book.id) return;
+      if (visual.querySelector("img.book-cover-img")) return;
+      const img = document.createElement("img");
+      img.className = "book-cover-img";
+      img.decoding = "async";
+      img.alt = "";
+      img.draggable = false;
+      img.src = coverUrl;
+      img.addEventListener("error", () => {
+        img.remove();
+      });
+      visual.appendChild(img);
+    });
+}
+
+function collectBackfillCandidates(): BookMeta[] {
+  const ordered: BookMeta[] = [];
+  const seen = new Set<string>();
+
+  const pushIfCandidate = (book: BookMeta) => {
+    if (
+      seen.has(book.id) ||
+      book.cover_filename ||
+      coverBackfillAttempted.has(book.id) ||
+      (book.format !== "epub" && book.format !== "pdf")
+    ) {
+      return;
+    }
+    seen.add(book.id);
+    ordered.push(book);
+  };
+
+  for (const b of getVisibleBooks()) {
+    pushIfCandidate(b);
+  }
+  const sortBy = getSortBy();
+  const visibleFolders = getVisibleFolders();
+  if (visibleFolders.length > 0) {
+    const visibleFolderIds = new Set(visibleFolders.map((f) => f.id));
+    for (const b of sortLibraryBooks(state.library, sortBy)) {
+      if (b.folder_id && visibleFolderIds.has(b.folder_id)) {
+        pushIfCandidate(b);
+      }
+    }
+  }
+  for (const b of sortLibraryBooks(state.library, sortBy)) {
+    pushIfCandidate(b);
+  }
+  return ordered;
+}
+
+function scheduleMissingCoverBackfill(container: HTMLElement): void {
+  if (coverBackfillRunning || state.activeModal !== "library") return;
+  const candidates = collectBackfillCandidates();
+  if (candidates.length === 0) return;
+
+  const gen = coverBackfillGen;
+  coverBackfillRunning = true;
+
+  void (async () => {
+    try {
+      const epubs = candidates.filter((b) => b.format === "epub");
+      const pdfs = candidates.filter((b) => b.format === "pdf");
+
+      for (let i = 0; i < epubs.length; i += 6) {
+        if (gen !== coverBackfillGen || state.activeModal !== "library") return;
+        const chunk = epubs.slice(i, i + 6).map((b) => b.id);
+        for (const id of chunk) coverBackfillAttempted.add(id);
+
+        let updatedList: BookMeta[] = [];
+        try {
+          const res = await invoke<BookMeta[]>("ensure_epub_covers", { bookIds: chunk });
+          if (Array.isArray(res)) updatedList = res;
+        } catch {
+          // Non-fatal: placeholder cover remains intact
+        }
+
+        if (gen !== coverBackfillGen || state.activeModal !== "library") return;
+        if (updatedList.length > 0) {
+          const updatedMap = new Map(updatedList.map((b) => [b.id, b]));
+          state.library = state.library.map((item) => updatedMap.get(item.id) ?? item);
+          if (state.activeBook) {
+            const activeUpd = updatedMap.get(state.activeBook.id);
+            if (activeUpd) {
+              state.activeBook = { ...state.activeBook, cover_filename: activeUpd.cover_filename };
+            }
+          }
+          for (const updated of updatedList) {
+            applyBookCoverToDom(container, updated);
+          }
+        }
+      }
+
+      for (const pdfCandidate of pdfs) {
+        if (gen !== coverBackfillGen || state.activeModal !== "library") return;
+        const latest = state.library.find((b) => b.id === pdfCandidate.id);
+        if (!latest || latest.cover_filename) continue;
+        coverBackfillAttempted.add(latest.id);
+        const updated = await generateAndSavePdfCover(
+          { ...latest },
+          () => gen !== coverBackfillGen || state.activeModal !== "library",
+        );
+        if (gen !== coverBackfillGen || state.activeModal !== "library") return;
+        if (updated) {
+          applyBookCoverToDom(container, updated);
+        }
+      }
+    } finally {
+      if (gen === coverBackfillGen) {
+        coverBackfillRunning = false;
+        if (state.activeModal === "library" && collectBackfillCandidates().length > 0) {
+          scheduleMissingCoverBackfill(container);
+        }
+      }
+    }
+  })();
+}
+
 function renderBookCoverVisual(
   book: BookMeta,
   variant: "card" | "thumb" | "stack",
@@ -592,11 +730,11 @@ function renderBookCoverVisual(
   const coverUrl = getBookCoverUrl(book);
   const showTitleInFallback = variant !== "stack";
   const imgHtml = coverUrl
-    ? `<img class="book-cover-img" src="${escapeAttr(coverUrl)}" alt="" loading="lazy" draggable="false" />`
+    ? `<img class="book-cover-img" src="${escapeAttr(coverUrl)}" alt="" decoding="async" draggable="false" />`
     : "";
 
   return `
-    <div class="book-cover-visual book-cover-${variant} cover-tone-${tone}">
+    <div class="book-cover-visual book-cover-${variant} cover-tone-${tone}" data-cover-book-id="${escapeAttr(book.id)}">
       <div class="book-cover-fallback">
         <span class="book-cover-spine" aria-hidden="true"></span>
         ${
@@ -1820,6 +1958,8 @@ function renderLibraryContents(container: HTMLElement, handlers: LibraryHandlers
       void performDeleteBook(container, handlers, btn.dataset.deleteBook!);
     });
   });
+
+  scheduleMissingCoverBackfill(container);
 }
 
 export function renderLibraryModal(container: HTMLElement, handlers: LibraryHandlers): void {
@@ -2044,8 +2184,8 @@ export function renderLibraryModal(container: HTMLElement, handlers: LibraryHand
         }
         focusedBookId = nextId;
         renderLibraryContents(container, handlers);
-        container
-          .querySelector<HTMLElement>(`[data-book-id="${CSS.escape(nextId)}"]`)
+        Array.from(container.querySelectorAll<HTMLElement>("[data-book-id]"))
+          .find((el) => el.dataset.bookId === nextId)
           ?.scrollIntoView({ block: "nearest" });
         return;
       }

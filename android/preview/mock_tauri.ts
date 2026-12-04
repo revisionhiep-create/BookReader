@@ -801,6 +801,8 @@ export function installPreviewMock(): void {
           );
           return (library.find((b) => b.id === bookId) ?? book1) as T;
         }
+        case "ensure_epub_covers":
+          return [] as T;
         case "set_sleep_timer": {
           const mode = String(args.mode || "off") as SleepTimerStatus["mode"];
           sleepTimer =

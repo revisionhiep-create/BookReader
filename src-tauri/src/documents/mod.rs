@@ -912,4 +912,60 @@ mod tests {
 
         let _ = fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn backfills_older_epub_cover_into_storage_and_serves_over_media_protocol() {
+        let root = std::env::temp_dir().join(format!(
+            "bookreader_epub_backfill_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let paths = AppPaths::from_roots(root.join("appdata"), root.join("data")).unwrap();
+        let storage = Storage::load(paths.clone()).unwrap();
+
+        let png_bytes = b"\x89PNG\r\n\x1a\nOLD_EPUB_COVER";
+        let epub_path = root.join("legacy_epub.epub");
+        write_test_epub(
+            &epub_path,
+            r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/opf/3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Legacy EPUB</dc:title></metadata><manifest><item id="ci" href="cover.png" media-type="image/png" properties="cover-image"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+            &[
+                ("OEBPS/cover.png", png_bytes),
+                (
+                    "OEBPS/c1.xhtml",
+                    br#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello.</p></body></html>"#,
+                ),
+            ],
+        );
+
+        let mut imported = import_book(&epub_path, &storage).unwrap();
+        let orig_cover = imported.cover_filename.clone().unwrap();
+        let _ = fs::remove_file(paths.cover_path(&orig_cover).unwrap());
+        imported = storage.set_book_cover_filename(&imported.id, None).unwrap();
+        assert_eq!(imported.cover_filename, None);
+
+        // Simulate background backfill on an older EPUB with cover_filename = None
+        let mut to_backfill = storage.get_book(&imported.id).unwrap();
+        let cached = extract_and_cache_book_cover(&mut to_backfill, &paths).unwrap();
+        assert!(cached.is_file());
+        let updated = storage
+            .set_book_cover_filename(&to_backfill.id, to_backfill.cover_filename.clone())
+            .unwrap();
+        let cover_name = updated.cover_filename.clone().unwrap();
+
+        let reloaded = Storage::load(paths.clone()).unwrap();
+        assert_eq!(
+            reloaded.get_book(&imported.id).unwrap().cover_filename.as_deref(),
+            Some(cover_name.as_str())
+        );
+
+        let req = Request::builder()
+            .method("GET")
+            .uri(format!("http://bookmedia.localhost/cover/{}/{}", imported.id, cover_name))
+            .body(Vec::new())
+            .unwrap();
+        let res = handle_media_request(&paths, &reloaded, &req);
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.body(), png_bytes);
+
+        let _ = fs::remove_dir_all(root);
+    }
 }

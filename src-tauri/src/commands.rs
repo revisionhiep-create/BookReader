@@ -912,6 +912,48 @@ pub async fn save_book_cover(
 }
 
 #[tauri::command]
+pub async fn ensure_epub_covers(
+    state: State<'_, AppState>,
+    book_ids: Vec<String>,
+) -> Result<Vec<BookMeta>, String> {
+    let storage = Arc::clone(&state.storage);
+    tokio::task::spawn_blocking(move || {
+        let mut seen = std::collections::HashSet::new();
+        let mut updated_books = Vec::new();
+        for book_id in book_ids.into_iter().take(24) {
+            if !seen.insert(book_id.clone()) {
+                continue;
+            }
+            let Some(mut book) = storage.get_book(&book_id) else {
+                continue;
+            };
+            if book.format != BookFormat::Epub {
+                continue;
+            }
+            if let Some(ref existing) = book.cover_filename
+                && let Ok(existing_path) = storage.paths().cover_path(existing)
+                && std::fs::metadata(&existing_path)
+                    .map(|m| m.is_file() && m.len() > 0)
+                    .unwrap_or(false)
+            {
+                continue;
+            }
+            book.cover_filename = None;
+            if extract_and_cache_book_cover(&mut book, storage.paths()).is_some()
+                && book.cover_filename.is_some()
+                && let Ok(updated) =
+                    storage.set_book_cover_filename(&book.id, book.cover_filename.clone())
+            {
+                updated_books.push(updated);
+            }
+        }
+        Ok(updated_books)
+    })
+    .await
+    .map_err(|e| format!("Failed joining ensure_epub_covers task: {e}"))?
+}
+
+#[tauri::command]
 pub async fn open_book(state: State<'_, AppState>, book_id: String) -> Result<DocumentPayload, String> {
     let storage = Arc::clone(&state.storage);
     let tts = Arc::clone(&state.tts);
