@@ -74,6 +74,11 @@ All 7 languages are **ungated** on Hugging Face (no account or API key required)
 ## Features
 
 - **Document Support with Inline Images & PDF Reflow Text**: Read **PDF**, **EPUB**, **DOCX** (Word), and **TXT** files while keeping embedded document images intact, or toggle **Reflow Text** on PDFs for clean prose wrapping and typography control.
+- **Library Gallery & List Views, Folders, Covers & Sorting**:
+  - Switch between persistent **Gallery** (cover-first grid with stacked folder previews) and **List** (compact rows with cover thumbnails) modes across Windows, macOS, and Android (tuned with 2–3 column phone grids and horizontal mobile rows).
+  - Organize books with single-level **Folders** and **All Books** tabs, `Library > Folder` breadcrumbs, folder creation/rename/delete (choosing **Keep Books** or **Delete Books** when deleting non-empty folders), a **Move to Folder** picker (with inline **Create & Move**), desktop drag-and-drop and multi-select batch move/delete, and automatic filing when importing inside a folder.
+  - Automatically caches **EPUB** embedded artwork and **PDF Page 1** thumbnails (including background backfill for older imported books) with clean typographic fallback covers for DOCX/TXT/unillustrated books.
+  - Persistent **Recent**, **Title A–Z**, and **Date Added** book sorting alongside global search across all folders and books.
 - **7 Offline Languages (Phonon 31M + Kyutai Pocket TTS) & Voice Picker Model Detection**:
   - **English (`en`)**: 37 Gradium Phonon 31M voices (US, UK, and Character voices).
   - **French (`fr`), German (`de`), Spanish (`es`), Portuguese (`pt`), Italian (`it`), & Dutch (`nl`)**: 27 pure-Rust Kyutai Pocket TTS speakers per language with native flagship speakers (**Estelle**, **Juergen**, **Lola**, **Rafael**, **Giovanni**, **Daan**) pinned first.
@@ -131,8 +136,9 @@ BookReader automatically initializes two folders:
   - `BookReader_Data/models/qwen3-tts-1.7b-base/` — downloaded Qwen3-TTS 1.7B-Base weights and 12Hz speech tokenizer (Best Quality, ~4.5 GB)
   - `BookReader_Data/voices/` — downloaded Phonon voice files, `pocket/<lang>/` Pocket speaker embeddings, and `cloned/` custom voice prompts
   - `BookReader_Data/books/` — imported copies of your books and cached assets
+  - `BookReader_Data/covers/` — cached EPUB and PDF Page 1 cover thumbnails for Library views and system/lock-screen media controls
 - **User Preferences** (`%APPDATA%\Bookreader\` on Windows, `~/Library/Application Support/Bookreader/` on macOS, private app storage on Android):
-  - Saved immediately on every setting change: UI language (`ui_language`), active TTS language (`tts_language`), theme, voice, speed, typography, zoom, caption font size, pause durations, dark PDF page state, PDF reflow state, pronunciation rules, ignore rules, library reading progress/bookmarks, and saved desktop window geometry (`window_state.json`).
+  - Saved immediately on every setting change: UI language (`ui_language`), active TTS language (`tts_language`), theme, voice, speed, typography, zoom, caption font size, pause durations, dark PDF page state, PDF reflow state, library view mode & sort order, pronunciation rules, ignore rules, library folders (`folders.json`), reading progress/bookmarks, and saved desktop window geometry (`window_state.json`).
 
 ---
 
