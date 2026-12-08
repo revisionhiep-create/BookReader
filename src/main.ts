@@ -340,6 +340,20 @@ async function openBookById(bookId: string): Promise<void> {
       if (mySeq !== openBookSeq) return;
     }
 
+    // Release the previous book's DOM, canvases, PDF worker, and arrays before loading the next book
+    richViewer.clear();
+    await pdfViewer.clearAsync();
+    if (mySeq !== openBookSeq) return;
+    state.sentences = [];
+    state.toc = [];
+    state.htmlChapters = [];
+    viewerHostEl.innerHTML = `
+      <div class="pdf-loading-card">
+        <span class="loading-spinner" aria-hidden="true"></span>
+        <span>${escapeHtml(tr("loading_book_restore"))}</span>
+      </div>
+    `;
+
     const payload = await invoke<DocumentPayload>("open_book", { bookId });
     if (mySeq !== openBookSeq) return;
     state.activeBook = payload.book;
@@ -351,10 +365,6 @@ async function openBookById(bookId: string): Promise<void> {
     scrollCtrl.resetForNewBook();
 
     if (payload.book.format === "pdf") {
-      richViewer.clear();
-      state.sentences = [];
-      state.toc = [];
-      state.htmlChapters = [];
       state.tts = {
         ...state.tts,
         status: "idle",
@@ -372,10 +382,9 @@ async function openBookById(bookId: string): Promise<void> {
         if (mySeq === openBookSeq) setBusyLoading(msg);
       });
     } else {
-      pdfViewer.clear();
       state.sentences = payload.sentences;
       state.toc = payload.toc;
-      state.htmlChapters = payload.html_chapters;
+      state.htmlChapters = [];
       state.tts = {
         ...state.tts,
         status: "idle",
@@ -394,7 +403,9 @@ async function openBookById(bookId: string): Promise<void> {
     }
   } catch (err) {
     if (mySeq !== openBookSeq) return;
+    state.activeBook = null;
     showToast(tr("toast_open_book_failed", { error: String(err) }));
+    renderChrome();
   } finally {
     if (mySeq === openBookSeq) {
       setBusyLoading(null);
@@ -477,13 +488,19 @@ function renderSidebarChrome(): void {
 }
 
 let desktopCcResizeObserver: ResizeObserver | null = null;
+let lastDesktopCcHeight = -1;
 
-function syncDesktopCcHeight(): void {
+function syncDesktopCcHeight(syncBackBtn = true): void {
   if (isAndroidPlatform()) return;
   const ccVisible = state.settings.cc_enabled && !ccHostEl.classList.contains("hidden");
   const h = ccVisible ? Math.round(ccHostEl.getBoundingClientRect().height) : 0;
-  document.documentElement.style.setProperty("--desktop-cc-height", `${h}px`);
-  scrollCtrl.syncBackButton();
+  if (h !== lastDesktopCcHeight) {
+    lastDesktopCcHeight = h;
+    document.documentElement.style.setProperty("--desktop-cc-height", `${h}px`);
+  }
+  if (syncBackBtn) {
+    scrollCtrl.syncBackButton();
+  }
 }
 
 function renderChrome(): void {
@@ -491,7 +508,7 @@ function renderChrome(): void {
 
   syncToolbar();
   renderCcBar(ccHostEl);
-  syncDesktopCcHeight();
+  syncDesktopCcHeight(false);
   if (isAndroidPlatform()) {
     syncMobileChrome();
   }
@@ -953,6 +970,11 @@ async function initApp(): Promise<void> {
     const prevStatus = state.tts.status;
     state.tts = ev.payload;
 
+    if (document.visibilityState === "hidden") {
+      dirtyWhileHidden = true;
+      return;
+    }
+
     if (ev.payload.error && ev.payload.status === "error" && prevStatus !== "error") {
       showToast(ev.payload.error);
     }
@@ -1005,6 +1027,10 @@ async function initApp(): Promise<void> {
 
   await listen<SleepTimerStatus>("sleep:tick", (ev) => {
     state.sleepTimer = ev.payload;
+    if (document.visibilityState === "hidden") {
+      dirtyWhileHidden = true;
+      return;
+    }
     renderChrome();
   });
 
@@ -1055,10 +1081,13 @@ document.addEventListener("click", () => {
 });
 
 let visibilitySyncInFlight = false;
+let dirtyWhileHidden = false;
 
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible" || !state.bootstrap || visibilitySyncInFlight) return;
   visibilitySyncInFlight = true;
+  const wasDirtyWhileHidden = dirtyWhileHidden;
+  dirtyWhileHidden = false;
   void (async () => {
     try {
       const evt = await invoke<TtsStateEvent>("get_tts_state");
@@ -1067,7 +1096,7 @@ document.addEventListener("visibilitychange", () => {
       state.tts = evt;
       syncCcPlaybackClock(evt, ccHostEl);
       syncLoadingBanner();
-      if (sameBook && prevSid !== evt.sentence_idx) {
+      if (sameBook && (prevSid !== evt.sentence_idx || wasDirtyWhileHidden)) {
         syncActiveHighlight();
         scrollCtrl.onActiveSentenceChanged(evt.sentence_idx);
       }

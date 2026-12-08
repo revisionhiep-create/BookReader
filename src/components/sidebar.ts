@@ -1,4 +1,4 @@
-import { tr } from "../i18n";
+import { getActiveUiLanguage, tr } from "../i18n";
 import { Icons } from "../icons";
 import { isAndroidPlatform, isVoiceCloningEnabled, persistSettings, state } from "../state";
 import type { ActiveModal } from "../types";
@@ -6,6 +6,14 @@ import type { ActiveModal } from "../types";
 export interface SidebarHandlers {
   onOpenModal: (modal: ActiveModal) => void;
   onCloseDrawer?: () => void;
+}
+
+let lastSidebarContainer: HTMLElement | null = null;
+let lastSidebarSig = "";
+
+export function resetSidebarCache(): void {
+  lastSidebarContainer = null;
+  lastSidebarSig = "";
 }
 
 export function renderSidebar(container: HTMLElement, handlers: SidebarHandlers): void {
@@ -30,6 +38,32 @@ export function renderSidebar(container: HTMLElement, handlers: SidebarHandlers)
   const exp = state.exportProgress;
   const showMiniExport =
     exp && ["preparing", "running", "finalizing"].includes(exp.status);
+  const exportSig =
+    showMiniExport && exp ? `${exp.status}|${exp.format}|${exp.percent.toFixed(1)}` : "";
+  const sig = [
+    getActiveUiLanguage(),
+    isAndroid ? "1" : "0",
+    collapsed ? "1" : "0",
+    state.mobileDrawerOpen ? "1" : "0",
+    isPlaying ? "1" : "0",
+    bookTitle,
+    cloningEnabled ? "1" : "0",
+    clonedCount,
+    state.library.length,
+    state.pronunciations.length,
+    state.ignoreRules.length,
+    exportSig,
+  ].join("\u0001");
+
+  if (
+    container === lastSidebarContainer &&
+    sig === lastSidebarSig &&
+    container.childElementCount > 0
+  ) {
+    return;
+  }
+  lastSidebarContainer = container;
+  lastSidebarSig = sig;
 
   container.innerHTML = `
     <div class="sidebar-header">

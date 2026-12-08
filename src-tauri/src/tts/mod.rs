@@ -526,24 +526,30 @@ impl TtsController {
                 let (lock, cv) = &*self.wakeup;
                 let mut guard = lock.lock().unwrap();
                 while !*guard {
-                    let target_prefetch =
-                        prefetch_target_for_voice(&self.storage.settings().voice_id);
-                    let s = self.session.read().unwrap();
-                    let active = matches!(
-                        s.transport,
-                        TransportState::Playing | TransportState::Loading
-                    );
-                    let snap = self.audio.snapshot();
-                    let need_more = active
-                        && !s.sentences.is_empty()
-                        && snap.queued_count < target_prefetch
-                        && s.highest_enqueued_idx
-                            .map(|h| h + 1 < s.sentences.len())
-                            .unwrap_or(true);
+                    let can_enqueue = {
+                        let s = self.session.read().unwrap();
+                        matches!(
+                            s.transport,
+                            TransportState::Playing | TransportState::Loading
+                        ) && !s.sentences.is_empty()
+                            && s.highest_enqueued_idx
+                                .map(|h| h + 1 < s.sentences.len())
+                                .unwrap_or(true)
+                    };
+                    let need_more = if can_enqueue {
+                        let target_prefetch =
+                            prefetch_target_for_voice(&self.storage.settings().voice_id);
+                        let snap = self.audio.snapshot();
+                        snap.queued_count < target_prefetch
+                    } else {
+                        false
+                    };
                     if need_more {
                         break;
                     }
-                    let (g, _) = cv.wait_timeout(guard, Duration::from_millis(80)).unwrap();
+                    let (g, _) = cv
+                        .wait_timeout(guard, Duration::from_millis(if can_enqueue { 80 } else { 500 }))
+                        .unwrap();
                     guard = g;
                 }
                 *guard = false;
@@ -665,6 +671,7 @@ impl TtsController {
 
     fn run_ticker_loop(&self, app: AppHandle) {
         let mut last_persisted = Instant::now();
+        let mut last_persisted_pos: Option<(String, usize)> = None;
         let mut last_emitted_at = Instant::now();
         let mut last_emitted_state: Option<(String, usize, usize)> = None;
         let mut last_sent_timeline: Option<(usize, u32, usize, bool)> = None;
@@ -682,7 +689,7 @@ impl TtsController {
                         TransportState::Playing | TransportState::Loading
                     )
             };
-            std::thread::sleep(Duration::from_millis(if active_transport { 20 } else { 120 }));
+            std::thread::sleep(Duration::from_millis(if active_transport { 20 } else { 250 }));
 
             let should_recover_stream = {
                 let s = self.session.read().unwrap();
@@ -703,54 +710,56 @@ impl TtsController {
             }
 
             let snap = self.audio.snapshot();
-            let target_prefetch = prefetch_target_for_voice(&self.storage.settings().voice_id);
-            let mut should_notify_worker = false;
+            if active_transport {
+                let target_prefetch = prefetch_target_for_voice(&self.storage.settings().voice_id);
+                let mut should_notify_worker = false;
 
-            {
-                let mut s = self.session.write().unwrap();
-                if snap.generation != self.audio.generation() {
-                    continue;
-                }
-
-                // Detect when a preview finishes
-                if s.preview_active && !snap.has_audio {
-                    s.preview_active = false;
-                    self.audio.set_paused(true);
-                    s.transport = TransportState::Paused;
-                }
-
-                // Update cursor to active audio segment's sentence index
-                if !snap.is_preview
-                    && let Some(active_idx) = snap.sentence_idx
-                    && matches!(s.transport, TransportState::Playing)
                 {
-                    s.cursor_idx = active_idx;
+                    let mut s = self.session.write().unwrap();
+                    if snap.generation != self.audio.generation() {
+                        continue;
+                    }
+
+                    // Detect when a preview finishes
+                    if s.preview_active && !snap.has_audio {
+                        s.preview_active = false;
+                        self.audio.set_paused(true);
+                        s.transport = TransportState::Paused;
+                    }
+
+                    // Update cursor to active audio segment's sentence index
+                    if !snap.is_preview
+                        && let Some(active_idx) = snap.sentence_idx
+                        && matches!(s.transport, TransportState::Playing)
+                    {
+                        s.cursor_idx = active_idx;
+                    }
+
+                    // Transition cleanly to Idle once the final sentence finishes playing
+                    if matches!(s.transport, TransportState::Playing)
+                        && snap.finished_natural
+                        && !snap.has_audio
+                        && s.in_flight_indices.is_empty()
+                        && s.highest_enqueued_idx
+                            .is_some_and(|h| h + 1 >= s.sentences.len())
+                    {
+                        s.transport = TransportState::Idle;
+                        self.audio.set_paused(true);
+                        self.book_finished_flag.store(true, Ordering::Release);
+                    }
+
+                    if matches!(
+                        s.transport,
+                        TransportState::Playing | TransportState::Loading
+                    ) && snap.queued_count < target_prefetch
+                    {
+                        should_notify_worker = true;
+                    }
                 }
 
-                // Transition cleanly to Idle once the final sentence finishes playing
-                if matches!(s.transport, TransportState::Playing)
-                    && snap.finished_natural
-                    && !snap.has_audio
-                    && s.in_flight_indices.is_empty()
-                    && s.highest_enqueued_idx
-                        .is_some_and(|h| h + 1 >= s.sentences.len())
-                {
-                    s.transport = TransportState::Idle;
-                    self.audio.set_paused(true);
-                    self.book_finished_flag.store(true, Ordering::Release);
+                if should_notify_worker {
+                    self.notify_worker();
                 }
-
-                if matches!(
-                    s.transport,
-                    TransportState::Playing | TransportState::Loading
-                ) && snap.queued_count < target_prefetch
-                {
-                    should_notify_worker = true;
-                }
-            }
-
-            if should_notify_worker {
-                self.notify_worker();
             }
 
             let preview_evt = self.build_state_event(&snap, false);
@@ -786,7 +795,7 @@ impl TtsController {
                 && last_sent_timeline.as_ref() != Some(&timeline_key);
             let changed = last_emitted_state.as_ref() != Some(&key);
             let sync_due = matches!(preview_evt.status.as_str(), "playing" | "loading")
-                && last_emitted_at.elapsed() >= Duration::from_millis(120);
+                && last_emitted_at.elapsed() >= Duration::from_millis(250);
 
             if changed || timeline_changed || sync_due || resume_sync {
                 let evt = if timeline_changed || resume_sync {
@@ -833,14 +842,17 @@ impl TtsController {
                     })
                 };
                 if let Some((bid, page)) = progress {
-                    let _ = self.storage.update_book_progress(
-                        &bid,
-                        cur_sid,
-                        page,
-                        None,
-                        None,
-                        None,
-                    );
+                    if should_persist_progress(last_persisted_pos.as_ref(), &bid, cur_sid) {
+                        let _ = self.storage.update_book_progress(
+                            &bid,
+                            cur_sid,
+                            page,
+                            None,
+                            None,
+                            None,
+                        );
+                        last_persisted_pos = Some((bid, cur_sid));
+                    }
                     last_persisted = Instant::now();
                 }
             }
@@ -900,6 +912,16 @@ fn build_state_event_inner(
         remaining_est_sec,
         error,
     }
+}
+
+fn should_persist_progress(
+    last_persisted_pos: Option<&(String, usize)>,
+    book_id: &str,
+    sentence_idx: usize,
+) -> bool {
+    last_persisted_pos
+        .map(|(last_bid, last_sid)| last_bid != book_id || *last_sid != sentence_idx)
+        .unwrap_or(true)
 }
 
 fn prefetch_target_for_voice(voice_id: &str) -> usize {
@@ -975,5 +997,15 @@ mod tests {
         assert_eq!(evt_fresh.word_idx, 3);
         assert_eq!(evt_fresh.playback_ms, 500);
         assert_eq!(evt_fresh.word_starts_ms.as_deref(), Some(&[0, 100, 250][..]));
+    }
+
+    #[test]
+    fn skips_redundant_progress_persist_when_book_and_sentence_unchanged() {
+        assert!(should_persist_progress(None, "book-1", 0));
+
+        let last = ("book-1".to_string(), 42);
+        assert!(!should_persist_progress(Some(&last), "book-1", 42));
+        assert!(should_persist_progress(Some(&last), "book-1", 43));
+        assert!(should_persist_progress(Some(&last), "book-2", 42));
     }
 }

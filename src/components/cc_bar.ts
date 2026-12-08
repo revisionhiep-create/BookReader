@@ -80,6 +80,9 @@ function applyActiveWord(container: HTMLElement, nextWord: number): void {
 
 function stepRaf(): void {
   rafHandle = null;
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+    return;
+  }
   const container = mountedContainer;
   if (
     !container ||

@@ -24,6 +24,8 @@ export interface ToolbarHandlers {
 let openPopover: null | "speed" | "sleep" | "volume" = null;
 let mountedContainer: HTMLElement | null = null;
 let mountedHandlers: ToolbarHandlers | null = null;
+let lastPlayBtnPlaying: boolean | null = null;
+let lastThemeBtnTheme: string | null = null;
 
 export function hasOpenToolbarPopover(): boolean {
   return openPopover !== null;
@@ -48,6 +50,8 @@ export function rerenderToolbar(): void {
 export function initToolbar(container: HTMLElement, handlers: ToolbarHandlers): void {
   mountedContainer = container;
   mountedHandlers = handlers;
+  lastPlayBtnPlaying = null;
+  lastThemeBtnTheme = null;
   const isMac =
     state.bootstrap?.platform === "macos" || /Mac/i.test(navigator.platform);
   const modKey = isMac ? "⌘" : "Ctrl";
@@ -245,7 +249,10 @@ export function syncToolbar(): void {
   if (nextBtn) nextBtn.disabled = !hasBook;
   if (playBtn) {
     playBtn.disabled = !hasBook;
-    playBtn.innerHTML = isPlaying ? Icons.pause(17) : Icons.play(17);
+    if (lastPlayBtnPlaying !== isPlaying) {
+      lastPlayBtnPlaying = isPlaying;
+      playBtn.innerHTML = isPlaying ? Icons.pause(17) : Icons.play(17);
+    }
   }
 
   const speedPill = container.querySelector<HTMLElement>("#btn-speed-pop");
@@ -281,7 +288,8 @@ export function syncToolbar(): void {
   }
 
   const themeBtn = container.querySelector<HTMLElement>("#btn-theme-toggle");
-  if (themeBtn) {
+  if (themeBtn && lastThemeBtnTheme !== state.settings.theme) {
+    lastThemeBtnTheme = state.settings.theme;
     themeBtn.innerHTML = state.settings.theme === "dark" ? Icons.sun() : Icons.moon();
   }
 

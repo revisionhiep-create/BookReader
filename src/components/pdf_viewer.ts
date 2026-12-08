@@ -268,7 +268,10 @@ export class PdfViewer {
   private renderGeneration = 0;
   private activeRenderTasks: Map<number, pdfjsLib.RenderTask> = new Map();
   private inFlightRenders: Map<number, Promise<void>> = new Map();
+  private renderedPageProxies: Map<number, pdfjsLib.PDFPageProxy> = new Map();
   private activeCoverTask: pdfjsLib.RenderTask | null = null;
+  private pendingDestroy: Promise<void> = Promise.resolve();
+  private hadSearchHighlights = false;
 
   constructor(
     container: HTMLElement,
@@ -288,6 +291,13 @@ export class PdfViewer {
     this.onSentencesExtracted = onSentencesExtracted;
   }
 
+  private releaseAllCanvases(): void {
+    this.container.querySelectorAll<HTMLCanvasElement>("canvas").forEach((canvas) => {
+      canvas.width = 0;
+      canvas.height = 0;
+    });
+  }
+
   public clear(): void {
     this.mountGeneration++;
     this.extractGeneration++;
@@ -300,6 +310,7 @@ export class PdfViewer {
       this.resizeTimer = undefined;
     }
     this.cancelActiveRenders();
+    this.inFlightRenders.clear();
     if (this.activeCoverTask) {
       try {
         this.activeCoverTask.cancel();
@@ -313,10 +324,22 @@ export class PdfViewer {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.lastViewportWidth = 0;
-    void this.pdfDoc?.cleanup().catch(() => {});
-    void this.loadingTask?.destroy().catch(() => {});
+    this.releaseAllCanvases();
+    const task = this.loadingTask;
+    const doc = this.pdfDoc;
     this.pdfDoc = null;
     this.loadingTask = null;
+    if (task || doc) {
+      this.pendingDestroy = this.pendingDestroy
+        .catch(() => {})
+        .then(async () => {
+          if (task) {
+            await task.destroy().catch(() => {});
+          } else if (doc) {
+            await doc.cleanup().catch(() => {});
+          }
+        });
+    }
     this.currentBook = null;
     this.pageWraps.clear();
     this.sentenceRects = [];
@@ -329,7 +352,13 @@ export class PdfViewer {
     this.basePageDimensions = [];
     this.activeSid = -1;
     this.prevSearchFocusedSid = null;
+    this.hadSearchHighlights = false;
     this.container.innerHTML = "";
+  }
+
+  public async clearAsync(): Promise<void> {
+    this.clear();
+    await this.pendingDestroy;
   }
 
   public async mountPdf(
@@ -355,6 +384,9 @@ export class PdfViewer {
     };
 
     reportProgress(tr("pdf_opening"));
+    await this.pendingDestroy;
+    if (mountGen !== this.mountGeneration) return;
+
     const mediaBase = state.bootstrap?.media_base_url ?? "http://bookmedia.localhost";
     const url = `${mediaBase}/book/${book.id}`;
     const task = pdfjsLib.getDocument({ url });
@@ -369,29 +401,14 @@ export class PdfViewer {
       throw err;
     }
     if (mountGen !== this.mountGeneration) {
-      void doc.cleanup().catch(() => {});
       void task.destroy().catch(() => {});
       return;
     }
     this.pdfDoc = doc;
 
-    const numPages = doc.numPages;
-    this.basePageDimensions = [];
-
-    // Sample unscaled (1.0x) dimensions once so future zooms resize instantaneously
-    for (let p = 1; p <= numPages; p++) {
-      if (mountGen !== this.mountGeneration || this.pdfDoc !== doc) return;
-      const page = await doc.getPage(p);
-      if (mountGen !== this.mountGeneration || this.pdfDoc !== doc) return;
-      const vp = page.getViewport({ scale: 1.0 });
-      this.basePageDimensions.push({ width: vp.width, height: vp.height });
-      if (p === 1 || p % 25 === 0 || p === numPages) {
-        reportProgress(tr("pdf_preparing_pages", { current: p, total: numPages }));
-      }
-    }
-
-    const extracted = await this.extractSentencesData(false, mountGen, extractGen, reportProgress);
+    const extracted = await this.extractSentencesData(false, mountGen, extractGen, true, reportProgress);
     if (!extracted || mountGen !== this.mountGeneration || this.pdfDoc !== doc) return;
+    this.basePageDimensions = extracted.baseDimensions;
 
     reportProgress(tr("pdf_jumping_position"));
     this.sentenceRects = extracted.rects;
@@ -503,6 +520,7 @@ export class PdfViewer {
     this.pageRectEls.clear();
     this.reflowSentElements.clear();
     this.reflowHighlightedSearchEls.clear();
+    this.releaseAllCanvases();
     this.container.innerHTML = "";
 
     const article = document.createElement("article");
@@ -652,6 +670,7 @@ export class PdfViewer {
     this.reflowHighlightedSearchEls.clear();
     this.lastViewportWidth = this.viewport.clientWidth;
 
+    this.releaseAllCanvases();
     this.container.innerHTML = "";
 
     const controlsBar = document.createElement("div");
@@ -705,9 +724,6 @@ export class PdfViewer {
       `;
       card.appendChild(botCurtain);
 
-      this.bindCurtainDrag(card, topCurtain, "top");
-      this.bindCurtainDrag(card, botCurtain, "bottom");
-
       const badge = document.createElement("div");
       badge.className = "pdf-page-badge";
       badge.textContent = String(p);
@@ -717,6 +733,26 @@ export class PdfViewer {
       stack.appendChild(wrap);
       this.pageWraps.set(p, card);
     }
+
+    stack.addEventListener("click", (e) => {
+      const rect = (e.target as HTMLElement | null)?.closest<HTMLElement>(".pdf-sent-rect[data-sid]");
+      if (!rect) return;
+      const sid = Number(rect.dataset.sid);
+      if (Number.isFinite(sid)) {
+        e.stopPropagation();
+        this.onSentenceClick(sid);
+      }
+    });
+
+    stack.addEventListener("pointerdown", (e) => {
+      if (!state.pdfMarginsEditing || !this.currentBook) return;
+      const handle = (e.target as HTMLElement | null)?.closest<HTMLElement>(".ignore-handle[data-edge]");
+      if (!handle) return;
+      const card = handle.closest<HTMLElement>(".pdf-page-card");
+      if (!card) return;
+      const edge: "top" | "bottom" = handle.dataset.edge === "top" ? "top" : "bottom";
+      this.startCurtainDrag(e, handle, card, edge);
+    });
 
     this.syncCurtainPositions();
 
@@ -787,71 +823,66 @@ export class PdfViewer {
     });
   }
 
-  private bindCurtainDrag(
+  private startCurtainDrag(
+    e: PointerEvent,
+    handle: HTMLElement,
     card: HTMLElement,
-    curtain: HTMLElement,
     edge: "top" | "bottom",
   ): void {
-    const handle = curtain.querySelector<HTMLElement>(".ignore-handle");
-    if (!handle) return;
+    e.preventDefault();
+    e.stopPropagation();
+    handle.setPointerCapture(e.pointerId);
 
-    handle.addEventListener("pointerdown", (e) => {
-      if (!state.pdfMarginsEditing || !this.currentBook) return;
-      e.preventDefault();
-      e.stopPropagation();
-      handle.setPointerCapture(e.pointerId);
+    const onMove = (ev: PointerEvent) => {
+      if (!this.currentBook) return;
+      const rect = card.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const relY = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
+      if (edge === "top") {
+        const maxTop = Math.max(0.02, 0.94 - this.currentBook.pdf_footer_ignore_pct);
+        this.currentBook.pdf_header_ignore_pct = Math.max(
+          0,
+          Math.min(Math.min(0.45, maxTop), relY / rect.height),
+        );
+      } else {
+        const maxBot = Math.max(0.02, 0.94 - this.currentBook.pdf_header_ignore_pct);
+        const fromBot = (rect.height - relY) / rect.height;
+        this.currentBook.pdf_footer_ignore_pct = Math.max(
+          0,
+          Math.min(Math.min(0.45, maxBot), fromBot),
+        );
+      }
+      this.syncCurtainPositions();
+    };
 
-      const onMove = (ev: PointerEvent) => {
-        if (!this.currentBook) return;
-        const rect = card.getBoundingClientRect();
-        if (rect.height <= 0) return;
-        const relY = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
-        if (edge === "top") {
-          const maxTop = Math.max(0.02, 0.94 - this.currentBook.pdf_footer_ignore_pct);
-          this.currentBook.pdf_header_ignore_pct = Math.max(
-            0,
-            Math.min(Math.min(0.45, maxTop), relY / rect.height),
-          );
-        } else {
-          const maxBot = Math.max(0.02, 0.94 - this.currentBook.pdf_header_ignore_pct);
-          const fromBot = (rect.height - relY) / rect.height;
-          this.currentBook.pdf_footer_ignore_pct = Math.max(
-            0,
-            Math.min(Math.min(0.45, maxBot), fromBot),
-          );
-        }
-        this.syncCurtainPositions();
-      };
+    const onUp = async () => {
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
+      const book = this.currentBook;
+      if (!book) return;
+      const bookId = book.id;
+      const mountGen = this.mountGeneration;
+      try {
+        const updated = await invoke<BookMeta>("update_pdf_margins", {
+          bookId,
+          headerPct: book.pdf_header_ignore_pct,
+          footerPct: book.pdf_footer_ignore_pct,
+        });
+        if (mountGen !== this.mountGeneration || this.currentBook?.id !== bookId) return;
+        this.currentBook = updated;
+        state.activeBook = updated;
+        await this.extractAllSentences(true);
+        if (mountGen !== this.mountGeneration || this.currentBook?.id !== bookId) return;
+        this.syncHighlight(state.tts.sentence_idx);
+      } catch (err) {
+        console.error("Failed updating PDF margins:", err);
+      }
+    };
 
-      const onUp = async () => {
-        handle.removeEventListener("pointermove", onMove);
-        handle.removeEventListener("pointerup", onUp);
-        handle.removeEventListener("pointercancel", onUp);
-        const book = this.currentBook;
-        if (!book) return;
-        const bookId = book.id;
-        const mountGen = this.mountGeneration;
-        try {
-          const updated = await invoke<BookMeta>("update_pdf_margins", {
-            bookId,
-            headerPct: book.pdf_header_ignore_pct,
-            footerPct: book.pdf_footer_ignore_pct,
-          });
-          if (mountGen !== this.mountGeneration || this.currentBook?.id !== bookId) return;
-          this.currentBook = updated;
-          state.activeBook = updated;
-          await this.extractAllSentences(true);
-          if (mountGen !== this.mountGeneration || this.currentBook?.id !== bookId) return;
-          this.syncHighlight(state.tts.sentence_idx);
-        } catch (err) {
-          console.error("Failed updating PDF margins:", err);
-        }
-      };
-
-      handle.addEventListener("pointermove", onMove);
-      handle.addEventListener("pointerup", onUp);
-      handle.addEventListener("pointercancel", onUp);
-    });
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onUp);
+    handle.addEventListener("pointercancel", onUp);
   }
 
   private syncCurtainPositions(): void {
@@ -900,6 +931,14 @@ export class PdfViewer {
     this.activeRenderTasks.clear();
     this.renderedPages.clear();
     this.renderingPages.clear();
+    for (const proxy of this.renderedPageProxies.values()) {
+      try {
+        proxy.cleanup();
+      } catch {
+        // Ignore cleanup errors on already-destroyed pages
+      }
+    }
+    this.renderedPageProxies.clear();
   }
 
   private async renderPageCanvas(pageNum: number): Promise<void> {
@@ -914,6 +953,8 @@ export class PdfViewer {
 
     let work!: Promise<void>;
     work = (async () => {
+      let page: pdfjsLib.PDFPageProxy | null = null;
+      let storedProxy = false;
       try {
         if (prev) {
           await prev.catch(() => {});
@@ -923,7 +964,7 @@ export class PdfViewer {
         const card = this.pageWraps.get(pageNum);
         if (!card) return;
 
-        const page = await doc.getPage(pageNum);
+        page = await doc.getPage(pageNum);
         if (gen !== this.renderGeneration || this.pdfDoc !== doc) return;
 
         const base = this.basePageDimensions[pageNum - 1] ?? { width: 700, height: 950 };
@@ -962,9 +1003,18 @@ export class PdfViewer {
 
         if (gen !== this.renderGeneration || this.pdfDoc !== doc) return;
         this.renderedPages.add(pageNum);
+        this.renderedPageProxies.set(pageNum, page);
+        storedProxy = true;
         this.renderPageHighlights(pageNum);
         this.evictFarRenderedPages(pageNum);
       } finally {
+        if (page && !storedProxy) {
+          try {
+            page.cleanup();
+          } catch {
+            // Ignore cleanup errors on already-destroyed pages
+          }
+        }
         if (gen === this.renderGeneration) {
           this.renderingPages.delete(pageNum);
         }
@@ -981,6 +1031,17 @@ export class PdfViewer {
   private evictFarRenderedPages(anchorPage: number): void {
     const MAX_RENDERED_CANVASES = 14;
     if (this.renderedPages.size <= MAX_RENDERED_CANVASES) return;
+    const protectedPages = new Set<number>();
+    if (this.activeSid >= 0 && this.sentenceRects[this.activeSid]) {
+      for (const r of this.sentenceRects[this.activeSid]) {
+        protectedPages.add(r.page);
+      }
+    }
+    if (state.searchFocusedSid !== null && this.sentenceRects[state.searchFocusedSid]) {
+      for (const r of this.sentenceRects[state.searchFocusedSid]) {
+        protectedPages.add(r.page);
+      }
+    }
     const sorted = Array.from(this.renderedPages)
       .filter((p) => !this.renderingPages.has(p) && Math.abs(p - anchorPage) > 4)
       .sort((a, b) => Math.abs(b - anchorPage) - Math.abs(a - anchorPage));
@@ -993,6 +1054,20 @@ export class PdfViewer {
         canvas.height = 0;
       }
       this.renderedPages.delete(p);
+      const proxy = this.renderedPageProxies.get(p);
+      if (proxy) {
+        try {
+          proxy.cleanup();
+        } catch {
+          // Ignore cleanup errors on already-destroyed pages
+        }
+        this.renderedPageProxies.delete(p);
+      }
+      if (!protectedPages.has(p)) {
+        const layer = card?.querySelector<HTMLElement>(".pdf-highlight-layer");
+        if (layer) layer.innerHTML = "";
+        this.pageRectEls.delete(p);
+      }
     }
   }
 
@@ -1005,7 +1080,7 @@ export class PdfViewer {
     const doc = this.pdfDoc;
     const bookId = this.currentBook?.id;
     if (!doc || !bookId) return;
-    const extracted = await this.extractSentencesData(preservingPos, mountGen, extractGen, onProgress);
+    const extracted = await this.extractSentencesData(preservingPos, mountGen, extractGen, false, onProgress);
     if (
       !extracted ||
       mountGen !== this.mountGeneration ||
@@ -1046,6 +1121,7 @@ export class PdfViewer {
     preservingPos: boolean,
     mountGen: number,
     extractGen: number,
+    collectDimensions: boolean,
     onProgress?: (msg: string) => void,
   ): Promise<{
     sentences: SentenceItem[];
@@ -1053,6 +1129,7 @@ export class PdfViewer {
     pageSentences: Map<number, number[]>;
     toc: TocEntry[];
     newCursor: number;
+    baseDimensions: Array<{ width: number; height: number }>;
   } | null> {
     const doc = this.pdfDoc;
     const book = this.currentBook;
@@ -1069,6 +1146,7 @@ export class PdfViewer {
     const hdrPct = book.pdf_header_ignore_pct;
     const ftrPct = book.pdf_footer_ignore_pct;
     const allLines: PdfLine[] = [];
+    const baseDimensions: Array<{ width: number; height: number }> = [];
     const numPages = doc.numPages;
 
     for (let p = 1; p <= numPages; p++) {
@@ -1077,30 +1155,43 @@ export class PdfViewer {
         onProgress?.(tr("pdf_indexing_page", { current: p, total: numPages }));
       }
       const page = await doc.getPage(p);
-      if (isStale()) return null;
-      const vp = page.getViewport({ scale: 1.0 });
-      const content = await page.getTextContent();
-      if (isStale()) return null;
-      const spans: PdfSpan[] = [];
-
-      for (const rawItem of content.items) {
-        if (!("str" in rawItem) || !rawItem.str || !rawItem.str.trim()) continue;
-        const tx = pdfjsLib.Util.transform(vp.transform, rawItem.transform);
-        const fontH = Math.max(8, Math.hypot(rawItem.transform[2], rawItem.transform[3]) || rawItem.height || 12);
-        const h = Math.max(0.008, fontH / vp.height);
-        const y = tx[5] / vp.height - h * 0.82;
-        const x = tx[4] / vp.width;
-        const w = Math.max(0.004, rawItem.width / vp.width);
-        const centerY = y + h * 0.5;
-
-        if (centerY < hdrPct || centerY > 1.0 - ftrPct) {
-          continue;
+      try {
+        if (isStale()) return null;
+        const vp = page.getViewport({ scale: 1.0 });
+        if (collectDimensions) {
+          baseDimensions.push({ width: vp.width, height: vp.height });
         }
-        spans.push({ page: p, text: rawItem.str, x, y, w, h });
-      }
+        const content = await page.getTextContent();
+        if (isStale()) return null;
+        const spans: PdfSpan[] = [];
 
-      const pageLines = groupSpansIntoLines(spans);
-      allLines.push(...pageLines);
+        for (const rawItem of content.items) {
+          if (!("str" in rawItem) || !rawItem.str || !rawItem.str.trim()) continue;
+          const tx = pdfjsLib.Util.transform(vp.transform, rawItem.transform);
+          const fontH = Math.max(8, Math.hypot(rawItem.transform[2], rawItem.transform[3]) || rawItem.height || 12);
+          const h = Math.max(0.008, fontH / vp.height);
+          const y = tx[5] / vp.height - h * 0.82;
+          const x = tx[4] / vp.width;
+          const w = Math.max(0.004, rawItem.width / vp.width);
+          const centerY = y + h * 0.5;
+
+          if (centerY < hdrPct || centerY > 1.0 - ftrPct) {
+            continue;
+          }
+          spans.push({ page: p, text: rawItem.str, x, y, w, h });
+        }
+
+        const pageLines = groupSpansIntoLines(spans);
+        allLines.push(...pageLines);
+      } finally {
+        if (!this.renderedPages.has(p) && !this.renderingPages.has(p)) {
+          try {
+            page.cleanup();
+          } catch {
+            // Ignore cleanup errors on already-destroyed pages
+          }
+        }
+      }
     }
 
     const { sentences, rects } = buildStitchedPdfSentences(allLines);
@@ -1131,7 +1222,7 @@ export class PdfViewer {
       newCursor = Math.min(newCursor, Math.max(0, sentences.length - 1));
     }
 
-    return { sentences, rects, pageSentences, toc, newCursor };
+    return { sentences, rects, pageSentences, toc, newCursor, baseDimensions };
   }
 
   private async extractOutlineToc(
@@ -1229,14 +1320,11 @@ export class PdfViewer {
       for (let i = 0; i < pageRects.length; i++) {
         const r = pageRects[i];
         const div = document.createElement("div");
+        div.dataset.sid = String(sid);
         div.style.left = `${(r.x * 100).toFixed(3)}%`;
         div.style.top = `${(r.y * 100).toFixed(3)}%`;
         div.style.width = `${(r.w * 100).toFixed(3)}%`;
         div.style.height = `${(r.h * 100).toFixed(3)}%`;
-        div.addEventListener("click", (e) => {
-          e.stopPropagation();
-          this.onSentenceClick(sid);
-        });
         layer.appendChild(div);
         entries.push({ sid, el: div, isFirst: i === 0 });
       }
@@ -1267,13 +1355,17 @@ export class PdfViewer {
         entry.el.className = nextClass;
       }
       if (isActive && entry.isFirst) {
-        entry.el.setAttribute("data-active-sid", "true");
-      } else {
+        if (!entry.el.hasAttribute("data-active-sid")) {
+          entry.el.setAttribute("data-active-sid", "true");
+        }
+      } else if (entry.el.hasAttribute("data-active-sid")) {
         entry.el.removeAttribute("data-active-sid");
       }
       if (isSearchFocus && entry.isFirst) {
-        entry.el.setAttribute("data-search-focus", "true");
-      } else {
+        if (!entry.el.hasAttribute("data-search-focus")) {
+          entry.el.setAttribute("data-search-focus", "true");
+        }
+      } else if (entry.el.hasAttribute("data-search-focus")) {
         entry.el.removeAttribute("data-search-focus");
       }
     }
@@ -1332,9 +1424,18 @@ export class PdfViewer {
     addPages(sentenceIdx);
     addPages(prevSearch);
     addPages(state.searchFocusedSid);
-    for (const pageNum of this.renderedPages) {
-      pagesToRefresh.add(pageNum);
+    const searchActiveOrCleared =
+      state.searchHits.length > 0 ||
+      this.hadSearchHighlights ||
+      prevSearch !== null ||
+      state.searchFocusedSid !== null;
+    if (searchActiveOrCleared) {
+      for (const pageNum of this.renderedPages) {
+        pagesToRefresh.add(pageNum);
+      }
     }
+    this.hadSearchHighlights =
+      state.searchHits.length > 0 || state.searchFocusedSid !== null;
     const hitSet = new Set(state.searchHits);
     for (const p of pagesToRefresh) {
       this.updatePageHighlightClasses(p, hitSet);
