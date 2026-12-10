@@ -495,6 +495,20 @@ export const en = {
   mobile_sleep_min_badge: "Sleep ({min}m)",
   mobile_sleep_chapter_badge: "Sleep (Ch)",
   mobile_sleep_failed: "Sleep timer failed: {error}",
+
+  // Desktop file drag-and-drop
+  drop_overlay_title: "Drop files to add to your library",
+  drop_overlay_title_folder: "Drop files to add to \"{folder}\"",
+  drop_overlay_subtitle: "Supports PDF, EPUB, DOCX, and TXT files or folders",
+  drop_importing: "Importing dropped books...",
+  drop_toast_added_one: "Added \"{title}\" to your library",
+  drop_toast_added_one_folder: "Added \"{title}\" to \"{folder}\"",
+  drop_toast_added_many: "Added {count} books to your library",
+  drop_toast_added_many_folder: "Added {count} books to \"{folder}\"",
+  drop_toast_added_with_skipped: "Added {count} books ({skipped} unsupported skipped)",
+  drop_toast_unsupported: "No supported books found. Drop PDF, EPUB, DOCX, or TXT files.",
+  drop_toast_truncated: "Imported the first {count} books (limit reached for a single drop).",
+  drop_toast_busy: "Already importing books — please wait a moment.",
 } as const;
 
 export type TranslationKey = keyof typeof en;

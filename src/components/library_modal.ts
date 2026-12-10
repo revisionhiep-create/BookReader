@@ -114,6 +114,25 @@ export function resetLibrarySearch(): void {
   folderOpBusy = false;
 }
 
+export function getActiveLibraryFolderTarget(): { id: string; name: string } | null {
+  if (
+    state.activeModal !== "library" ||
+    activeTab !== "folders" ||
+    !activeFolderId ||
+    librarySearchQuery.trim().length > 0
+  ) {
+    return null;
+  }
+  const folder = state.folders.find((f) => f.id === activeFolderId);
+  return folder ? { id: folder.id, name: folder.name } : null;
+}
+
+export function refreshLibraryModalIfOpen(): void {
+  if (state.activeModal === "library" && lastContainer && lastHandlers) {
+    renderLibraryContents(lastContainer, lastHandlers);
+  }
+}
+
 export function sortLibraryByRecent(books: BookMeta[]): BookMeta[] {
   return [...books].sort((a, b) => {
     const aOpened = a.last_opened_at || 0;

@@ -1,14 +1,16 @@
 //! Tauri IPC commands bridging frontend UI actions and Rust backend engines.
 
 use crate::documents::{
-    extract_and_cache_book_cover, import_book, import_book_bytes as store_imported_book_bytes,
-    load_non_pdf_document, media_base_url, save_book_cover_bytes,
+    expand_dropped_book_paths, extract_and_cache_book_cover, import_book,
+    import_book_bytes as store_imported_book_bytes, load_non_pdf_document, media_base_url,
+    save_book_cover_bytes,
 };
 use crate::downloader::DownloadManager;
 use crate::exporter::ExportManager;
 use crate::media_keys::{MediaKeysBridge, MediaTrackMeta};
 use crate::models::{
-    AppBootstrap, AppLanguage, AudioClipProbe, BookFormat, BookMeta, Bookmark, CloneVoiceRequest,
+    AppBootstrap, AppLanguage, AudioClipProbe, BatchImportResult, BookFormat, BookMeta, Bookmark,
+    CloneVoiceRequest,
     CloneVoiceResponse, DeleteClonedVoiceResponse, DeleteFolderResponse, DocumentPayload,
     ExportProgressEvent, ExportRequest, IgnoreRule, LanguageModelStatus, LibraryFolder,
     PronunciationRule, QwenModelStatus, QwenModelVariant, QwenVariantStatus, SentenceItem,
@@ -847,6 +849,46 @@ pub async fn import_book_bytes(
     })
     .await
     .map_err(|e| format!("Failed joining book byte import task: {e}"))?
+}
+
+#[tauri::command]
+pub async fn import_book_paths(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+    folder_id: Option<String>,
+) -> Result<BatchImportResult, String> {
+    let storage = Arc::clone(&state.storage);
+    tokio::task::spawn_blocking(move || {
+        let expanded = expand_dropped_book_paths(&paths);
+        let mut imported = Vec::with_capacity(expanded.book_files.len());
+        let mut failed = Vec::new();
+        for path in expanded.book_files {
+            match import_book(&path, &storage) {
+                Ok(book) => {
+                    imported.push(assign_imported_book_folder(
+                        &storage,
+                        book,
+                        folder_id.clone(),
+                    ));
+                }
+                Err(err) => {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("book");
+                    failed.push(format!("{name}: {err}"));
+                }
+            }
+        }
+        BatchImportResult {
+            imported,
+            skipped_unsupported: expanded.skipped_unsupported,
+            failed,
+            truncated: expanded.truncated,
+        }
+    })
+    .await
+    .map_err(|e| format!("Failed joining batch book import task: {e}"))
 }
 
 fn resolve_book_cover_path(storage: &Storage, book: &BookMeta) -> Option<PathBuf> {

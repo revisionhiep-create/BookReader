@@ -12,12 +12,18 @@ import { invoke, listen } from "./tauri_bridge";
 import { renderCcBar, resetCcClockForSeek, syncCcPlaybackClock } from "./components/cc_bar";
 import { renderExportModal } from "./components/export_modal";
 import {
+  initFileDropOverlay,
+  type FileDropOverlayHandle,
+} from "./components/file_drop_overlay";
+import {
   cleanupLibraryModal,
   clearLibrarySelection,
   closeLibrarySubdialog,
+  getActiveLibraryFolderTarget,
   hasLibrarySelection,
   hasLibrarySubdialog,
   pickAndImportBook,
+  refreshLibraryModalIfOpen,
   renderLibraryModal,
   resetLibrarySearch,
   sortLibraryByRecent,
@@ -92,6 +98,7 @@ root.innerHTML = `
   </div>
   <div id="mobile-sheet-host" class="mobile-sheet-host"></div>
   <div id="modal-host"></div>
+  <div id="file-drop-host"></div>
   <div id="toast-host"></div>
 `;
 
@@ -108,6 +115,7 @@ const ccHostEl = document.getElementById("cc-host")!;
 const mobileDockHostEl = document.getElementById("mobile-dock-host")!;
 const mobileSheetHostEl = document.getElementById("mobile-sheet-host")!;
 const modalHostEl = document.getElementById("modal-host")!;
+const fileDropHostEl = document.getElementById("file-drop-host")!;
 const toastHostEl = document.getElementById("toast-host")!;
 
 let busyLoadingMessage: string | null = null;
@@ -218,6 +226,7 @@ let seekRequestSeq = 0;
 let pendingSeekTarget: number | null = null;
 let openBookSeq = 0;
 let previewHandlersInstalled = false;
+let fileDropHandle: FileDropOverlayHandle | null = null;
 
 async function runTtsAction<T>(
   busyHint: string | null,
@@ -1039,6 +1048,71 @@ async function initApp(): Promise<void> {
   });
 
   mountToolbarOnce();
+  if (!isAndroidPlatform() && !fileDropHandle) {
+    fileDropHandle = await initFileDropOverlay(fileDropHostEl, {
+      isEnabled: () =>
+        !isAndroidPlatform() &&
+        Boolean(state.bootstrap) &&
+        !(state.activeModal === "setup" && !state.bootstrap?.model_ready),
+      getTargetFolder: getActiveLibraryFolderTarget,
+      onBusyChange: setBusyLoading,
+      onToast: showToast,
+      onBooksImported: async (result, targetFolder) => {
+        if (result.imported.length === 0) {
+          if (result.failed.length > 0) {
+            showToast(tr("toast_import_failed", { error: result.failed[0] }));
+          } else if (result.skipped_unsupported > 0) {
+            showToast(tr("drop_toast_unsupported"));
+          }
+          return;
+        }
+
+        const importedIds = new Set(result.imported.map((b) => b.id));
+        state.library = [
+          ...result.imported,
+          ...state.library.filter((b) => !importedIds.has(b.id)),
+        ];
+        renderChrome();
+        refreshLibraryModalIfOpen();
+
+        if (result.truncated) {
+          showToast(tr("drop_toast_truncated", { count: result.imported.length }));
+        } else if (result.skipped_unsupported > 0) {
+          showToast(
+            tr("drop_toast_added_with_skipped", {
+              count: result.imported.length,
+              skipped: result.skipped_unsupported,
+            }),
+          );
+        } else if (result.imported.length === 1) {
+          showToast(
+            targetFolder
+              ? tr("drop_toast_added_one_folder", {
+                  title: result.imported[0].title,
+                  folder: targetFolder.name,
+                })
+              : tr("drop_toast_added_one", { title: result.imported[0].title }),
+          );
+        } else {
+          showToast(
+            targetFolder
+              ? tr("drop_toast_added_many_folder", {
+                  count: result.imported.length,
+                  folder: targetFolder.name,
+                })
+              : tr("drop_toast_added_many", { count: result.imported.length }),
+          );
+        }
+
+        if (result.imported.length === 1 && state.activeModal !== "library") {
+          if (state.activeModal !== null) {
+            closeModal();
+          }
+          await openBookById(result.imported[0].id);
+        }
+      },
+    });
+  }
   if (!isAndroidPlatform() && typeof ResizeObserver !== "undefined" && !desktopCcResizeObserver) {
     desktopCcResizeObserver = new ResizeObserver(() => {
       syncDesktopCcHeight();
@@ -1177,6 +1251,10 @@ window.addEventListener("keydown", (e) => {
   }
 
   if (e.key === "Escape") {
+    if (fileDropHandle?.isVisible()) {
+      fileDropHandle.hide();
+      return;
+    }
     if (state.activeModal === "library" && hasLibrarySubdialog()) {
       closeLibrarySubdialog();
       return;

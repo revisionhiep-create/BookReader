@@ -860,6 +860,15 @@ pub struct SleepTimerStatus {
     pub remaining_sec: Option<u64>,
 }
 
+/// Result returned by batch drag-and-drop book import.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BatchImportResult {
+    pub imported: Vec<BookMeta>,
+    pub skipped_unsupported: usize,
+    pub failed: Vec<String>,
+    pub truncated: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

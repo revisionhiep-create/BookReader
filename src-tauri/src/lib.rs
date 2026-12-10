@@ -130,6 +130,7 @@ pub fn run() {
             commands::import_rules_json,
             commands::import_book_file,
             commands::import_book_bytes,
+            commands::import_book_paths,
             commands::save_book_cover,
             commands::ensure_epub_covers,
             commands::open_book,

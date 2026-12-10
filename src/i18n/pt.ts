@@ -497,6 +497,20 @@ const pt: Record<TranslationKey, string> = {
   mobile_sleep_min_badge: "Suspensão ({min}m)",
   mobile_sleep_chapter_badge: "Suspensão (Cap)",
   mobile_sleep_failed: "Erro no temporizador: {error}",
+
+  // Desktop file drag-and-drop
+  drop_overlay_title: "Solte arquivos para adicionar à sua biblioteca",
+  drop_overlay_title_folder: "Solte arquivos para adicionar a \"{folder}\"",
+  drop_overlay_subtitle: "Suporta arquivos ou pastas PDF, EPUB, DOCX e TXT",
+  drop_importing: "Importando livros soltos...",
+  drop_toast_added_one: "\"{title}\" adicionado à sua biblioteca",
+  drop_toast_added_one_folder: "\"{title}\" adicionado a \"{folder}\"",
+  drop_toast_added_many: "{count} livros adicionados à sua biblioteca",
+  drop_toast_added_many_folder: "{count} livros adicionados a \"{folder}\"",
+  drop_toast_added_with_skipped: "{count} livros adicionados ({skipped} não suportados ignorados)",
+  drop_toast_unsupported: "Nenhum livro suportado encontrado. Solte arquivos PDF, EPUB, DOCX ou TXT.",
+  drop_toast_truncated: "Primeiros {count} livros importados (limite atingido para um único lote).",
+  drop_toast_busy: "Já importando livros — aguarde um instante.",
 };
 
 export default pt;

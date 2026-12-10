@@ -1,12 +1,20 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type Event, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as tauriOpen, save as tauriSave, type OpenDialogOptions, type SaveDialogOptions } from "@tauri-apps/plugin-dialog";
+
+export type DragDropPayload =
+  | { type: "enter"; paths: string[] }
+  | { type: "over" }
+  | { type: "drop"; paths: string[] }
+  | { type: "leave" };
 
 export interface BookReaderMockRuntime {
   invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
   listen: <T>(event: string, handler: (event: Event<T>) => void) => Promise<UnlistenFn>;
   openDialog: (options?: OpenDialogOptions) => Promise<string | string[] | null>;
   saveDialog: (options?: SaveDialogOptions) => Promise<string | null>;
+  onDragDropEvent?: (handler: (event: DragDropPayload) => void) => Promise<UnlistenFn>;
 }
 
 declare global {
@@ -47,4 +55,28 @@ export async function saveDialog(options?: SaveDialogOptions): Promise<string | 
   const mock = getMock();
   if (mock) return mock.saveDialog(options);
   return tauriSave(options);
+}
+
+export async function onDragDropEvent(
+  handler: (event: DragDropPayload) => void,
+): Promise<UnlistenFn> {
+  const mock = getMock();
+  if (mock?.onDragDropEvent) {
+    return mock.onDragDropEvent(handler);
+  }
+  if (typeof window === "undefined" || !window.__TAURI_INTERNALS__) {
+    return () => {};
+  }
+  return getCurrentWebview().onDragDropEvent((ev) => {
+    const payload = ev.payload;
+    if (payload.type === "enter") {
+      handler({ type: "enter", paths: payload.paths });
+    } else if (payload.type === "over") {
+      handler({ type: "over" });
+    } else if (payload.type === "drop") {
+      handler({ type: "drop", paths: payload.paths });
+    } else if (payload.type === "leave") {
+      handler({ type: "leave" });
+    }
+  });
 }

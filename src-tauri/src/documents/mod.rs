@@ -8,6 +8,7 @@ pub mod txt;
 use crate::models::{BookFormat, BookMeta, DocumentPayload};
 use crate::paths::AppPaths;
 use crate::storage::{Storage, now_unix_secs};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -221,6 +222,167 @@ pub fn import_book_bytes(
         },
         storage,
     )
+}
+
+pub const MAX_DROP_DIR_DEPTH: usize = 8;
+pub const MAX_DROP_IMPORT_FILES: usize = 200;
+
+/// Result of expanding dropped file/folder paths into supported book files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExpandedDropPaths {
+    pub book_files: Vec<PathBuf>,
+    pub skipped_unsupported: usize,
+    pub truncated: bool,
+}
+
+fn is_supported_book_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .and_then(BookFormat::from_extension)
+        .is_some()
+}
+
+fn is_ignored_drop_entry(name: &str) -> bool {
+    name.starts_with('.') || name.eq_ignore_ascii_case("__MACOSX")
+}
+
+fn try_push_drop_book(
+    path: &Path,
+    seen: &mut HashSet<PathBuf>,
+    out: &mut ExpandedDropPaths,
+    max_files: usize,
+) -> bool {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if seen.contains(&canonical) {
+        return true;
+    }
+    if out.book_files.len() >= max_files {
+        out.truncated = true;
+        return false;
+    }
+    seen.insert(canonical);
+    out.book_files.push(path.to_path_buf());
+    true
+}
+
+fn collect_books_from_dir(
+    dir: &Path,
+    depth: usize,
+    seen: &mut HashSet<PathBuf>,
+    out: &mut ExpandedDropPaths,
+    max_files: usize,
+) -> bool {
+    if depth > MAX_DROP_DIR_DEPTH || out.truncated {
+        return false;
+    }
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return false;
+    };
+    let mut entries: Vec<(String, PathBuf)> = read_dir
+        .filter_map(|res| res.ok())
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if is_ignored_drop_entry(&name) {
+                return None;
+            }
+            Some((name.to_ascii_lowercase(), entry.path()))
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut found_any_supported = false;
+    for (_, path) in entries {
+        if out.truncated {
+            break;
+        }
+        let Ok(sym_meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if sym_meta.is_symlink() {
+            // Never recurse into symlinked directories; allow symlinks to regular book files.
+            if let Ok(target_meta) = fs::metadata(&path)
+                && target_meta.is_file()
+                && is_supported_book_file(&path)
+            {
+                found_any_supported = true;
+                if !try_push_drop_book(&path, seen, out, max_files) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if sym_meta.is_dir() {
+            if collect_books_from_dir(&path, depth + 1, seen, out, max_files) {
+                found_any_supported = true;
+            }
+        } else if sym_meta.is_file() && is_supported_book_file(&path) {
+            found_any_supported = true;
+            if !try_push_drop_book(&path, seen, out, max_files) {
+                break;
+            }
+        }
+    }
+    found_any_supported
+}
+
+pub(crate) fn expand_dropped_book_paths_with_limit(
+    raw_paths: &[String],
+    max_files: usize,
+) -> ExpandedDropPaths {
+    let mut out = ExpandedDropPaths::default();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+
+    for raw in raw_paths {
+        if out.truncated {
+            break;
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(trimmed);
+        let Ok(sym_meta) = fs::symlink_metadata(&path) else {
+            out.skipped_unsupported += 1;
+            continue;
+        };
+
+        if sym_meta.is_symlink() {
+            let Ok(target_meta) = fs::metadata(&path) else {
+                out.skipped_unsupported += 1;
+                continue;
+            };
+            if target_meta.is_file() && is_supported_book_file(&path) {
+                try_push_drop_book(&path, &mut seen, &mut out, max_files);
+            } else {
+                // Do not recurse into symlinked top-level directories or unsupported symlink targets.
+                out.skipped_unsupported += 1;
+            }
+            continue;
+        }
+
+        if sym_meta.is_dir() {
+            let found_supported =
+                collect_books_from_dir(&path, 0, &mut seen, &mut out, max_files);
+            if !found_supported && !out.truncated {
+                out.skipped_unsupported += 1;
+            }
+        } else if sym_meta.is_file() {
+            if is_supported_book_file(&path) {
+                try_push_drop_book(&path, &mut seen, &mut out, max_files);
+            } else {
+                out.skipped_unsupported += 1;
+            }
+        } else {
+            out.skipped_unsupported += 1;
+        }
+    }
+
+    out
+}
+
+/// Expands dropped desktop file and folder paths into deduplicated supported book files.
+pub fn expand_dropped_book_paths(raw_paths: &[String]) -> ExpandedDropPaths {
+    expand_dropped_book_paths_with_limit(raw_paths, MAX_DROP_IMPORT_FILES)
 }
 
 /// Parses an EPUB, DOCX, or TXT document from disk into HTML + sentences + TOC.
@@ -965,6 +1127,89 @@ mod tests {
         let res = handle_media_request(&paths, &reloaded, &req);
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(res.body(), png_bytes);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn expands_dropped_files_and_folders_with_dedup_and_cap() {
+        let root = std::env::temp_dir().join(format!(
+            "bookreader_drop_expand_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let books_dir = root.join("books");
+        let nested_dir = books_dir.join("nested");
+        let macosx_dir = books_dir.join("__MACOSX");
+        let hidden_dir = books_dir.join(".hidden");
+        let empty_dir = root.join("empty_folder");
+        fs::create_dir_all(&nested_dir).unwrap();
+        fs::create_dir_all(&macosx_dir).unwrap();
+        fs::create_dir_all(&hidden_dir).unwrap();
+        fs::create_dir_all(&empty_dir).unwrap();
+
+        let txt_a = books_dir.join("alpha.txt");
+        let epub_b = nested_dir.join("beta.EPUB");
+        let helper_png = books_dir.join("cover.png");
+        let ds_store = books_dir.join(".DS_Store.txt");
+        let mac_junk = macosx_dir.join("._alpha.txt");
+        let hidden_book = hidden_dir.join("secret.txt");
+        let top_zip = root.join("archive.zip");
+        let top_pdf = root.join("manual.pdf");
+
+        fs::write(&txt_a, "Hello world.").unwrap();
+        fs::write(&epub_b, b"fake epub").unwrap();
+        fs::write(&helper_png, b"png").unwrap();
+        fs::write(&ds_store, "junk").unwrap();
+        fs::write(&mac_junk, "junk").unwrap();
+        fs::write(&hidden_book, "hidden").unwrap();
+        fs::write(&top_zip, b"zip").unwrap();
+        fs::write(&top_pdf, b"%PDF-1.4").unwrap();
+        fs::write(empty_dir.join("notes.md"), "# notes").unwrap();
+
+        // Drop overlapping file + folder, unsupported top-level zip, unsupported folder, missing path
+        let raw = vec![
+            txt_a.to_string_lossy().into_owned(),
+            books_dir.to_string_lossy().into_owned(),
+            top_zip.to_string_lossy().into_owned(),
+            empty_dir.to_string_lossy().into_owned(),
+            top_pdf.to_string_lossy().into_owned(),
+            root.join("does_not_exist.epub").to_string_lossy().into_owned(),
+        ];
+        let expanded = expand_dropped_book_paths(&raw);
+        assert_eq!(expanded.book_files.len(), 3);
+        assert_eq!(
+            expanded.book_files,
+            vec![txt_a.clone(), epub_b.clone(), top_pdf.clone()]
+        );
+        // top_zip + empty_dir + missing file = 3 skipped (helper_png inside books_dir is ignored silently)
+        assert_eq!(expanded.skipped_unsupported, 3);
+        assert!(!expanded.truncated);
+
+        // Verify truncation cap (and that duplicate paths do not falsely trigger truncation)
+        let capped = expand_dropped_book_paths_with_limit(&raw, 2);
+        assert_eq!(capped.book_files, vec![txt_a.clone(), epub_b.clone()]);
+        assert!(capped.truncated);
+
+        let exact_with_dup = vec![
+            txt_a.to_string_lossy().into_owned(),
+            epub_b.to_string_lossy().into_owned(),
+            txt_a.to_string_lossy().into_owned(),
+        ];
+        let not_truncated = expand_dropped_book_paths_with_limit(&exact_with_dup, 2);
+        assert_eq!(not_truncated.book_files, vec![txt_a.clone(), epub_b.clone()]);
+        assert!(!not_truncated.truncated);
+
+        // Integration check: import expanded txt + folder assignment into Storage
+        let paths = AppPaths::from_roots(root.join("appdata"), root.join("data")).unwrap();
+        let storage = Storage::load(paths).unwrap();
+        let folder = storage.create_folder("Dropped Shelf").unwrap();
+        let meta = import_book(&txt_a, &storage).unwrap();
+        storage
+            .move_books_to_folder(std::slice::from_ref(&meta.id), Some(&folder.id))
+            .unwrap();
+        let stored = storage.get_book(&meta.id).unwrap();
+        assert_eq!(stored.folder_id.as_deref(), Some(folder.id.as_str()));
+        assert_eq!(stored.title, "alpha");
 
         let _ = fs::remove_dir_all(root);
     }

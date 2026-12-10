@@ -2269,6 +2269,79 @@ html[data-theme="light"] .cover-tone-5 { --cover-bg: linear-gradient(155deg, #eb
   z-index: 90;
 }
 
+/* Desktop file drag-and-drop overlay */
+.file-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(18, 20, 24, 0.78);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 140ms ease, visibility 140ms ease;
+}
+
+.file-drop-overlay.visible {
+  opacity: 1;
+  visibility: visible;
+}
+
+.file-drop-card {
+  border: 2px dashed rgba(255, 255, 255, 0.42);
+  border-radius: 20px;
+  background: rgba(30, 34, 42, 0.86);
+  color: #f4f6fa;
+  padding: 40px 48px;
+  max-width: 460px;
+  width: 100%;
+  text-align: center;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  transform: scale(0.97);
+  transition: transform 140ms ease;
+}
+
+.file-drop-overlay.visible .file-drop-card {
+  transform: scale(1);
+}
+
+.file-drop-icon {
+  width: 104px;
+  height: 104px;
+  margin: 0 auto 18px;
+  border-radius: 24px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.file-drop-icon svg {
+  width: 64px;
+  height: 64px;
+  stroke-width: 1.5;
+}
+
+.file-drop-title {
+  font-size: 19px;
+  font-weight: 600;
+  margin: 0 0 8px;
+  color: #ffffff;
+}
+
+.file-drop-subtitle {
+  font-size: 13.5px;
+  margin: 0;
+  color: rgba(244, 246, 250, 0.76);
+}
+
 .clone-status-banner {
   display: flex;
   align-items: center;

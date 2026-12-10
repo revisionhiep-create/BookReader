@@ -315,6 +315,13 @@ export interface SleepTimerStatus {
   remaining_sec: number | null;
 }
 
+export interface BatchImportResult {
+  imported: BookMeta[];
+  skipped_unsupported: number;
+  failed: string[];
+  truncated: boolean;
+}
+
 export type ActiveModal =
   | null
   | "library"

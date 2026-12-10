@@ -49,7 +49,7 @@ See [android/README.md](android/README.md) for full Android details, tablet/fold
 
 ### First-Time Setup & Reading
 1. **First-Time Voice Engine Setup**: Select your language (auto-detected from your system locale, changeable anytime in **Settings**) and click **Download** to install Phonon 31M (~65 MB for English) or Kyutai Pocket TTS (~209 MB for FR/DE/ES/PT/IT/NL) into `BookReader_Data/models/`.
-2. **Open a Book & Listen**: Click **Import Book** (or open **Library**) and pick a **PDF**, **EPUB**, **DOCX**, or **TXT** file. Click any sentence to jump, or press `Space` to Play/Pause.
+2. **Open a Book & Listen**: Click **Import Book** (or open **Library**) and pick a **PDF**, **EPUB**, **DOCX**, or **TXT** file — or on **Windows** and **macOS**, drag and drop files or folders straight from File Explorer or Finder onto the BookReader window. Click any sentence to jump, or press `Space` to Play/Pause.
 3. **Switch Languages, Voices, or Clone a Custom Voice**: Download or switch between any of the 7 TTS languages in **Settings → Language & Voice Models**, browse language-filtered voices in the **Voice Picker** (with native flagship speakers pinned first), or open **Voice Cloning** (`0.6B-Base` ~2.5 GB or `1.7B-Base` ~4.5 GB) with a 3–30s audio clip (uses NVIDIA CUDA on Windows if available, Apple Metal GPU on Apple Silicon, or CPU fallback).
 4. **Controls**: Toggle **Closed Captions (CC)** (`A-`/`21px`/`A+`), zoom with `Ctrl`/`⌘` + `+/-` or `Ctrl`/`⌘` + Wheel, toggle **Dark Page** on PDFs, and drag **Header & Footer Ignore Margins** on PDFs.
 
@@ -77,6 +77,7 @@ All 7 languages are **ungated** on Hugging Face (no account or API key required)
 - **Library Gallery & List Views, Folders, Covers & Sorting**:
   - Switch between persistent **Gallery** (cover-first grid with stacked folder previews) and **List** (compact rows with cover thumbnails) modes across Windows, macOS, and Android (tuned with 2–3 column phone grids and horizontal mobile rows).
   - Organize books with single-level **Folders** and **All Books** tabs, `Library > Folder` breadcrumbs, folder creation/rename/delete (choosing **Keep Books** or **Delete Books** when deleting non-empty folders), a **Move to Folder** picker (with inline **Create & Move**), desktop drag-and-drop and multi-select batch move/delete, and automatic filing when importing inside a folder.
+  - **Desktop Drag-and-Drop Import**: Dragging `PDF`, `EPUB`, `DOCX`, or `TXT` files or folders from Windows File Explorer or macOS Finder over the app dims the window with a folder-with-`+` drop overlay and imports them straight into your library (or directly into the currently open library folder).
   - Automatically caches **EPUB** embedded artwork and **PDF Page 1** thumbnails (including background backfill for older imported books) with clean typographic fallback covers for DOCX/TXT/unillustrated books.
   - Persistent **Recent**, **Title A–Z**, and **Date Added** book sorting alongside global search across all folders and books.
 - **7 Offline Languages (Phonon 31M + Kyutai Pocket TTS) & Voice Picker Model Detection**:

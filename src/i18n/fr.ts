@@ -497,6 +497,20 @@ const fr: Record<TranslationKey, string> = {
   mobile_sleep_min_badge: "Veille ({min}m)",
   mobile_sleep_chapter_badge: "Veille (Ch)",
   mobile_sleep_failed: "Échec de la minuterie de veille : {error}",
+
+  // Desktop file drag-and-drop
+  drop_overlay_title: "Déposez des fichiers pour les ajouter à votre bibliothèque",
+  drop_overlay_title_folder: "Déposez des fichiers pour les ajouter à « {folder} »",
+  drop_overlay_subtitle: "Prend en charge les fichiers ou dossiers PDF, EPUB, DOCX et TXT",
+  drop_importing: "Importation des livres déposés...",
+  drop_toast_added_one: "« {title} » ajouté à votre bibliothèque",
+  drop_toast_added_one_folder: "« {title} » ajouté à « {folder} »",
+  drop_toast_added_many: "{count} livres ajoutés à votre bibliothèque",
+  drop_toast_added_many_folder: "{count} livres ajoutés à « {folder} »",
+  drop_toast_added_with_skipped: "{count} livres ajoutés ({skipped} non pris en charge ignorés)",
+  drop_toast_unsupported: "Aucun livre compatible trouvé. Déposez des fichiers PDF, EPUB, DOCX ou TXT.",
+  drop_toast_truncated: "Les {count} premiers livres ont été importés (limite atteinte pour un seul dépôt).",
+  drop_toast_busy: "Importation déjà en cours — veuillez patienter un instant.",
 };
 
 export default fr;

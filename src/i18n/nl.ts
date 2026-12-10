@@ -497,6 +497,20 @@ const nl: Record<TranslationKey, string> = {
   mobile_sleep_min_badge: "Slaap ({min}m)",
   mobile_sleep_chapter_badge: "Slaap (Hfst)",
   mobile_sleep_failed: "Slaaptimer mislukt: {error}",
+
+  // Desktop file drag-and-drop
+  drop_overlay_title: "Zet bestanden neer om aan je bibliotheek toe te voegen",
+  drop_overlay_title_folder: "Zet bestanden neer om aan \"{folder}\" toe te voegen",
+  drop_overlay_subtitle: "Ondersteunt PDF-, EPUB-, DOCX- en TXT-bestanden of mappen",
+  drop_importing: "Neergezette boeken importeren...",
+  drop_toast_added_one: "\"{title}\" toegevoegd aan je bibliotheek",
+  drop_toast_added_one_folder: "\"{title}\" toegevoegd aan \"{folder}\"",
+  drop_toast_added_many: "{count} boeken toegevoegd aan je bibliotheek",
+  drop_toast_added_many_folder: "{count} boeken toegevoegd aan \"{folder}\"",
+  drop_toast_added_with_skipped: "{count} boeken toegevoegd ({skipped} niet ondersteund overgeslagen)",
+  drop_toast_unsupported: "Geen ondersteunde boeken gevonden. Zet PDF-, EPUB-, DOCX- of TXT-bestanden neer.",
+  drop_toast_truncated: "De eerste {count} boeken geïmporteerd (limiet voor één keer neerzetten bereikt).",
+  drop_toast_busy: "Boeken worden al geïmporteerd — een moment geduld.",
 };
 
 export default nl;

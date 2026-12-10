@@ -497,6 +497,20 @@ const de: Record<TranslationKey, string> = {
   mobile_sleep_min_badge: "Schlaf ({min}m)",
   mobile_sleep_chapter_badge: "Schlaf (Kap)",
   mobile_sleep_failed: "Schlaf-Timer fehlgeschlagen: {error}",
+
+  // Desktop file drag-and-drop
+  drop_overlay_title: "Dateien ablegen, um sie zur Bibliothek hinzuzufügen",
+  drop_overlay_title_folder: "Dateien ablegen, um sie zu „{folder}“ hinzuzufügen",
+  drop_overlay_subtitle: "Unterstützt PDF-, EPUB-, DOCX- und TXT-Dateien oder Ordner",
+  drop_importing: "Abgelegte Bücher werden importiert...",
+  drop_toast_added_one: "„{title}“ zur Bibliothek hinzugefügt",
+  drop_toast_added_one_folder: "„{title}“ zu „{folder}“ hinzugefügt",
+  drop_toast_added_many: "{count} Bücher zur Bibliothek hinzugefügt",
+  drop_toast_added_many_folder: "{count} Bücher zu „{folder}“ hinzugefügt",
+  drop_toast_added_with_skipped: "{count} Bücher hinzugefügt ({skipped} nicht unterstützt übersprungen)",
+  drop_toast_unsupported: "Keine unterstützten Bücher gefunden. PDF-, EPUB-, DOCX- oder TXT-Dateien ablegen.",
+  drop_toast_truncated: "Die ersten {count} Bücher wurden importiert (Limit für einen einzelnen Vorgang erreicht).",
+  drop_toast_busy: "Bücher werden bereits importiert — bitte einen Moment warten.",
 };
 
 export default de;
