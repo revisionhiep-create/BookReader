@@ -354,6 +354,8 @@ export function installPreviewMock(): void {
     last_book_id: book1.id,
     library_view_mode: "gallery",
     library_sort_by: "recent",
+    check_updates_on_startup: true,
+    dismissed_update_version: null,
   };
 
   let sleepTimer: SleepTimerStatus = { active: false, mode: "off", remaining_sec: null };
@@ -506,6 +508,8 @@ export function installPreviewMock(): void {
             data_dir: "/data/user/0/com.bookreader.android/files/BookReader_Data",
             media_base_url: "http://bookmedia.localhost",
             platform: "android",
+            arch: "aarch64",
+            app_version: "1.5.0",
             voice_cloning_enabled: false,
             settings,
             library,
@@ -839,6 +843,24 @@ export function installPreviewMock(): void {
           };
           library = [created, ...library];
           return created as T;
+        }
+        case "check_for_updates": {
+          await new Promise((r) => window.setTimeout(r, 180));
+          return {
+            current_version: "1.5.0",
+            latest_version: "1.5.0",
+            update_available: false,
+            release_url: "https://github.com/revisionhiep-create/BookReader/releases/latest",
+            download_url: "https://github.com/revisionhiep-create/BookReader/releases/latest",
+            asset_name: "BookReader-android-arm64.apk",
+            release_notes: "",
+            published_at: null,
+          } as T;
+        }
+        case "open_external_url": {
+          const url = String(args.url || "");
+          if (url) window.open(url, "_blank", "noopener");
+          return undefined as T;
         }
         default:
           return undefined as T;

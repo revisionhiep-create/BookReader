@@ -69,6 +69,8 @@ export interface Settings {
   last_book_id: string | null;
   library_view_mode: LibraryViewMode;
   library_sort_by: LibrarySortBy;
+  check_updates_on_startup: boolean;
+  dismissed_update_version: string | null;
 }
 
 export interface PronunciationRule {
@@ -243,6 +245,8 @@ export interface AppBootstrap {
   data_dir: string;
   media_base_url: string;
   platform: "windows" | "macos" | "linux" | "android";
+  arch?: string;
+  app_version?: string;
   voice_cloning_enabled?: boolean;
   settings: Settings;
   library: BookMeta[];
@@ -321,6 +325,19 @@ export interface BatchImportResult {
   failed: string[];
   truncated: boolean;
 }
+
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  download_url: string;
+  asset_name: string;
+  release_notes: string;
+  published_at: string | null;
+}
+
+export type UpdateCheckStatus = "idle" | "checking" | "available" | "up_to_date" | "error";
 
 export type ActiveModal =
   | null

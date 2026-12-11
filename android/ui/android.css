@@ -1147,3 +1147,108 @@ html[data-platform="android"] .toc-mobile-tabs {
     font-size: 12px;
   }
 }
+
+/* ==========================================================================
+   Android Redesigned Settings & Update Banner (All Android Tiers)
+   ========================================================================== */
+html[data-platform="android"] .settings-layout {
+  flex-direction: column;
+}
+
+html[data-platform="android"] .settings-nav {
+  width: 100%;
+  flex-direction: row;
+  overflow-x: auto;
+  border-right: none;
+  border-bottom: 1px solid var(--border-subtle);
+  padding: 8px 12px;
+  gap: 6px;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+html[data-platform="android"] .settings-nav::-webkit-scrollbar {
+  display: none;
+}
+
+html[data-platform="android"] .settings-nav-btn {
+  min-height: 38px;
+  padding: 7px 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border-color: var(--border-subtle);
+}
+
+html[data-platform="android"] .settings-nav-btn.active {
+  background: var(--bg-active-pill);
+  border-color: var(--accent-muted);
+}
+
+html[data-platform="android"] .settings-content {
+  padding: 14px;
+}
+
+html[data-platform="android"] .br-toggle {
+  width: 44px;
+  height: 26px;
+}
+
+html[data-platform="android"] .br-toggle-track {
+  width: 44px;
+  height: 26px;
+}
+
+html[data-platform="android"] .br-toggle-track::after {
+  width: 20px;
+  height: 20px;
+}
+
+html[data-platform="android"] .br-toggle-input:checked + .br-toggle-track::after {
+  transform: translateX(18px);
+}
+
+html[data-platform="android"] input[type="range"].br-range {
+  height: 34px;
+}
+
+html[data-platform="android"] input[type="range"].br-range::-webkit-slider-thumb {
+  width: 20px;
+  height: 20px;
+  margin-top: -7.5px;
+}
+
+html[data-platform="android"] input[type="range"].br-range::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+}
+
+html[data-platform="android"] .update-banner {
+  padding: 8px calc(12px + var(--safe-right)) 8px calc(12px + var(--safe-left));
+}
+
+@media (max-width: 599.98px) {
+  html[data-platform="android"] .setting-slider-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 10px;
+  }
+
+  html[data-platform="android"] .setting-slider-row input[type="range"].br-range {
+    grid-column: 1 / -1;
+    order: 3;
+  }
+
+  html[data-platform="android"] .setting-slider-val {
+    order: 2;
+  }
+
+  html[data-platform="android"] .settings-segmented {
+    grid-template-columns: 1fr;
+  }
+
+  html[data-platform="android"] .settings-modal-card {
+    height: 100dvh;
+    max-height: none;
+  }
+}

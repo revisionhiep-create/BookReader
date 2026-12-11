@@ -33,7 +33,11 @@ import { RichViewer } from "./components/rich_viewer";
 import { resetRulesModalDraft, renderRulesModal } from "./components/rules_modal";
 import { ScrollController } from "./components/scroll_controller";
 import { renderSearchBar } from "./components/search_bar";
-import { renderSettingsModal, syncSettingsDownloadProgress } from "./components/settings_modal";
+import {
+  renderSettingsModal,
+  setActiveSettingsTab,
+  syncSettingsDownloadProgress,
+} from "./components/settings_modal";
 import { renderSetupModal } from "./components/setup_modal";
 import { escapeHtml, renderSidebar } from "./components/sidebar";
 import { renderTocBookmarksModal } from "./components/toc_bookmarks";
@@ -50,12 +54,13 @@ import {
   syncVoiceCloneDownloadProgress,
 } from "./components/voice_clone_modal";
 import { renderVoicePickerModal } from "./components/voice_picker";
-import { getLanguageMeta, setActiveUiLanguage, tr } from "./i18n";
+import { getActiveUiLanguage, getLanguageMeta, setActiveUiLanguage, tr } from "./i18n";
 import { Icons } from "./icons";
 import appIconUrl from "./assets/app-icon.png";
 import bootSplashUrl from "./assets/boot-splash.webp";
 import {
   applySettingsSideEffects,
+  hasActiveUpdateNotice,
   isAndroidPlatform,
   isPreviewAndroidMode,
   isVoiceCloningEnabled,
@@ -72,6 +77,7 @@ import type {
   ExportProgressEvent,
   SleepTimerStatus,
   TtsStateEvent,
+  UpdateCheckResult,
 } from "./types";
 
 if (isPreviewAndroidMode() || /Android/i.test(navigator.userAgent)) {
@@ -87,6 +93,7 @@ root.innerHTML = `
       <div id="mobile-topbar-host" class="mobile-topbar-host"></div>
       <header id="toolbar-host"></header>
       <div id="search-host" style="display:none;"></div>
+      <div id="update-banner" class="update-banner hidden" role="status" aria-live="polite"></div>
       <div id="loading-banner" class="loading-banner hidden" role="status" aria-live="polite"></div>
       <div id="reader-viewport" class="reader-viewport">
         <div id="viewer-host" style="width:100%;max-width:100%;display:flex;flex-direction:column;align-items:flex-start;"></div>
@@ -107,6 +114,7 @@ const mobileDrawerBackdropEl = document.getElementById("mobile-drawer-backdrop")
 const mobileTopbarHostEl = document.getElementById("mobile-topbar-host")!;
 const toolbarEl = document.getElementById("toolbar-host")!;
 const searchEl = document.getElementById("search-host")!;
+const updateBannerEl = document.getElementById("update-banner")!;
 const loadingBannerEl = document.getElementById("loading-banner")!;
 const viewportEl = document.getElementById("reader-viewport")!;
 const viewerHostEl = document.getElementById("viewer-host")!;
@@ -120,6 +128,93 @@ const toastHostEl = document.getElementById("toast-host")!;
 
 let busyLoadingMessage: string | null = null;
 let lastBannerMessage: string | null = null;
+let lastUpdateBannerSig = "";
+let updateCheckInFlight = false;
+let updateCheckVerbose = false;
+
+async function openExternalUrl(url: string): Promise<void> {
+  try {
+    await invoke("open_external_url", { url });
+  } catch (err) {
+    showToast(String(err));
+  }
+}
+
+function renderUpdateBanner(): void {
+  const show = hasActiveUpdateNotice();
+  const info = state.updateInfo;
+  const sig = show && info ? `${getActiveUiLanguage()}|${info.latest_version}` : "";
+  if (sig === lastUpdateBannerSig) return;
+  lastUpdateBannerSig = sig;
+
+  if (!show || !info) {
+    updateBannerEl.classList.add("hidden");
+    updateBannerEl.innerHTML = "";
+    return;
+  }
+
+  updateBannerEl.classList.remove("hidden");
+  updateBannerEl.innerHTML = `
+    <div class="update-banner-copy">
+      <span>${escapeHtml(tr("update_banner_text", { version: info.latest_version }))}</span>
+    </div>
+    <div class="update-banner-actions">
+      <button type="button" class="btn-primary" id="btn-update-banner-dl">${escapeHtml(tr("update_banner_download"))}</button>
+      <button type="button" class="btn-secondary" id="btn-update-banner-details">${escapeHtml(tr("update_banner_details"))}</button>
+      <button type="button" class="btn-secondary" id="btn-update-banner-dismiss">${escapeHtml(tr("update_banner_dismiss"))}</button>
+    </div>
+  `;
+
+  updateBannerEl.querySelector("#btn-update-banner-dl")?.addEventListener("click", () => {
+    void openExternalUrl(info.download_url);
+  });
+  updateBannerEl.querySelector("#btn-update-banner-details")?.addEventListener("click", () => {
+    setActiveSettingsTab("general");
+    openModal("settings");
+  });
+  updateBannerEl.querySelector("#btn-update-banner-dismiss")?.addEventListener("click", () => {
+    void persistSettings({ dismissed_update_version: info.latest_version });
+  });
+}
+
+async function runUpdateCheck(silent: boolean): Promise<void> {
+  if (!silent) {
+    updateCheckVerbose = true;
+    state.updateStatus = "checking";
+    state.updateError = null;
+    if (state.activeModal === "settings") {
+      renderModal();
+    }
+  }
+  if (updateCheckInFlight) return;
+  updateCheckInFlight = true;
+  if (silent) {
+    updateCheckVerbose = false;
+  }
+  try {
+    const res = await invoke<UpdateCheckResult>("check_for_updates");
+    state.updateInfo = res;
+    state.updateError = null;
+    state.updateStatus = res.update_available ? "available" : "up_to_date";
+  } catch (err) {
+    if (!updateCheckVerbose) {
+      if (state.updateStatus === "checking") {
+        state.updateStatus = "idle";
+      }
+    } else {
+      state.updateStatus = "error";
+      state.updateError = String(err);
+    }
+  } finally {
+    updateCheckInFlight = false;
+    updateCheckVerbose = false;
+    renderUpdateBanner();
+    renderChrome();
+    if (state.activeModal === "settings") {
+      renderModal();
+    }
+  }
+}
 
 function syncLoadingBanner(): void {
   let msg: string | null = null;
@@ -522,6 +617,7 @@ function renderChrome(): void {
     syncMobileChrome();
   }
   syncLoadingBanner();
+  renderUpdateBanner();
   scrollCtrl.syncBackButton();
   if (!state.activeBook) {
     renderEmptyWelcome();
@@ -533,6 +629,7 @@ function rerenderAllChrome(): void {
   rerenderToolbar();
   scrollCtrl.syncLabels();
   lastBannerMessage = null;
+  lastUpdateBannerSig = "";
   renderChrome();
   if (state.searchOpen) {
     renderSearch();
@@ -811,7 +908,10 @@ function renderModal(): void {
         onChanged: renderChrome,
         onToast: showToast,
         onOpenVoiceClone: () => openModal("voice_clone"),
-        onOpenSettings: () => openModal("settings"),
+        onOpenSettings: () => {
+          setActiveSettingsTab("languages");
+          openModal("settings");
+        },
       });
       return;
     case "toc":
@@ -847,6 +947,8 @@ function renderModal(): void {
         onLanguageChanged: rerenderAllChrome,
         onTtsModelsUpdated: renderChrome,
         onToast: showToast,
+        onCheckForUpdates: () => void runUpdateCheck(false),
+        onOpenExternalUrl: (url) => void openExternalUrl(url),
       });
       return;
   }
@@ -1144,6 +1246,11 @@ async function initApp(): Promise<void> {
 
   if (isPreviewAndroidMode()) {
     window.parent?.postMessage({ type: "preview:ready" }, window.location.origin);
+  }
+  if (boot.settings.check_updates_on_startup && !isPreviewAndroidMode()) {
+    window.setTimeout(() => {
+      void runUpdateCheck(true);
+    }, 2500);
   }
   finishBootSplash();
 }

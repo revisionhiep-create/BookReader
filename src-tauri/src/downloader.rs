@@ -180,6 +180,11 @@ impl DownloadManager {
         })
     }
 
+    /// Returns the shared HTTP client (already configured with bundled roots on Android).
+    pub fn http_client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
     fn acquire_slot(&self, key: &str) -> Result<SlotGuard<'_>, String> {
         let mut guard = self.in_flight.lock().unwrap();
         if !guard.insert(key.to_string()) {

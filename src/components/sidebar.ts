@@ -1,6 +1,12 @@
 import { getActiveUiLanguage, tr } from "../i18n";
 import { Icons } from "../icons";
-import { isAndroidPlatform, isVoiceCloningEnabled, persistSettings, state } from "../state";
+import {
+  hasActiveUpdateNotice,
+  isAndroidPlatform,
+  isVoiceCloningEnabled,
+  persistSettings,
+  state,
+} from "../state";
 import type { ActiveModal } from "../types";
 
 export interface SidebarHandlers {
@@ -40,6 +46,7 @@ export function renderSidebar(container: HTMLElement, handlers: SidebarHandlers)
     exp && ["preparing", "running", "finalizing"].includes(exp.status);
   const exportSig =
     showMiniExport && exp ? `${exp.status}|${exp.format}|${exp.percent.toFixed(1)}` : "";
+  const showUpdateDot = hasActiveUpdateNotice();
   const sig = [
     getActiveUiLanguage(),
     isAndroid ? "1" : "0",
@@ -53,6 +60,7 @@ export function renderSidebar(container: HTMLElement, handlers: SidebarHandlers)
     state.pronunciations.length,
     state.ignoreRules.length,
     exportSig,
+    showUpdateDot ? "1" : "0",
   ].join("\u0001");
 
   if (
@@ -122,6 +130,7 @@ export function renderSidebar(container: HTMLElement, handlers: SidebarHandlers)
       <button class="nav-btn" data-modal="settings">
         ${Icons.settings()}
         <span>${escapeHtml(tr("sidebar_nav_settings"))}</span>
+        ${showUpdateDot ? '<span class="nav-update-dot" aria-hidden="true"></span>' : ""}
       </button>
     </nav>
 

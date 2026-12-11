@@ -15,6 +15,8 @@ import type {
   SleepTimerStatus,
   TocEntry,
   TtsStateEvent,
+  UpdateCheckResult,
+  UpdateCheckStatus,
   VoiceInfo,
 } from "./types";
 
@@ -46,6 +48,9 @@ export interface ClientState {
   mobileDockCollapsed: boolean;
   quickReaderSheetOpen: boolean;
   mobilePopoverSheet: null | "speed" | "sleep";
+  updateStatus: UpdateCheckStatus;
+  updateInfo: UpdateCheckResult | null;
+  updateError: string | null;
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -90,6 +95,8 @@ const DEFAULT_SETTINGS: Settings = {
   last_book_id: null,
   library_view_mode: "gallery",
   library_sort_by: "recent",
+  check_updates_on_startup: true,
+  dismissed_update_version: null,
 };
 
 export const state: ClientState = {
@@ -131,7 +138,17 @@ export const state: ClientState = {
   mobileDockCollapsed: false,
   quickReaderSheetOpen: false,
   mobilePopoverSheet: null,
+  updateStatus: "idle",
+  updateInfo: null,
+  updateError: null,
 };
+
+export function hasActiveUpdateNotice(): boolean {
+  return Boolean(
+    state.updateInfo?.update_available &&
+      state.settings.dismissed_update_version !== state.updateInfo.latest_version,
+  );
+}
 
 export function isPreviewAndroidMode(): boolean {
   if (typeof window === "undefined") return false;

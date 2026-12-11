@@ -374,6 +374,44 @@ mod android_jni {
         Ok(u64::try_from(bytes).unwrap_or(0))
     }
 
+    pub fn open_external_url(url: &str) -> Result<(), String> {
+        let vm = JVM
+            .get()
+            .ok_or_else(|| "Android JVM not yet bound to MainActivity".to_string())?;
+        let cls_ref = MAIN_ACTIVITY_CLASS
+            .get()
+            .ok_or_else(|| "Android MainActivity class reference not yet bound".to_string())?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|e| format!("Failed attaching JNI thread: {e}"))?;
+
+        let local_cls_obj = env
+            .new_local_ref(cls_ref.as_obj())
+            .map_err(|e| format!("Failed creating MainActivity local ref: {e}"))?;
+        let cls = JClass::from(local_cls_obj);
+
+        let jurl = env
+            .new_string(url)
+            .map_err(|e| format!("Failed creating URL JNI string: {e}"))?;
+        let jurl_obj = JObject::from(jurl);
+
+        let call_res = env.call_static_method(
+            cls,
+            "openExternalUrl",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&jurl_obj)],
+        );
+
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_describe();
+            let _ = env.exception_clear();
+            return Err("Android failed opening external browser".to_string());
+        }
+
+        call_res.map_err(|e| format!("JNI openExternalUrl failed: {e}"))?;
+        Ok(())
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_bookreader_android_BookReaderPlaybackService_nativeBindJvm(
         env: JNIEnv,
@@ -540,6 +578,11 @@ pub fn copy_android_content_uri(uri: &str, dest_dir: &std::path::Path) -> Result
 #[cfg(target_os = "android")]
 pub fn write_file_to_android_content_uri(src_path: &Path, uri: &str) -> Result<u64, String> {
     android_jni::write_file_to_content_uri(src_path, uri)
+}
+
+#[cfg(target_os = "android")]
+pub fn open_android_external_url(url: &str) -> Result<(), String> {
+    android_jni::open_external_url(url)
 }
 
 #[cfg(target_os = "android")]

@@ -144,5 +144,9 @@ describe("verification and CI workflow guardrails", () => {
     expect(playbackServiceKtRaw).toContain("fun updatePlaybackStateFromNative(");
     expect(playbackServiceKtRaw).toContain("METADATA_KEY_ALBUM_ART");
     expect(playbackServiceKtRaw).toContain(".setLargeIcon(coverBitmap)");
+
+    expect(mediaKeysRsRaw).toContain('"openExternalUrl"');
+    expect(mediaKeysRsRaw).toContain('"(Ljava/lang/String;)V"');
+    expect(mainActivityKtRaw).toContain("fun openExternalUrl(urlString: String)");
   });
 });

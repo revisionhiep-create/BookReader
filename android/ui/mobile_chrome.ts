@@ -1,7 +1,7 @@
 import { type AppLanguage, getActiveUiLanguage, tr } from "../../src/i18n";
 import { invoke } from "../../src/tauri_bridge";
 import { Icons } from "../../src/icons";
-import { formatDuration, notify, persistSettings, state } from "../../src/state";
+import { formatDuration, hasActiveUpdateNotice, notify, persistSettings, state } from "../../src/state";
 import type { ActiveModal, SleepTimerStatus } from "../../src/types";
 
 export interface MobileChromeHandlers {
@@ -897,15 +897,28 @@ function renderMobileTopbar(container: HTMLElement, handlers: MobileChromeHandle
   const hasBook = state.activeBook !== null;
   const title = state.activeBook ? state.activeBook.title : tr("app_title");
   const uiLang = getActiveUiLanguage();
+  const showUpdateDot = hasActiveUpdateNotice();
 
   if (
     mountedTopbarLang === uiLang &&
     container.querySelector(".mobile-topbar")
   ) {
+    const drawerBtn = container.querySelector<HTMLButtonElement>("#m-btn-drawer");
     const titleBtn = container.querySelector<HTMLButtonElement>("#m-btn-title");
     const titleText = container.querySelector<HTMLElement>(".mobile-book-title-text");
     const searchBtn = container.querySelector<HTMLButtonElement>("#m-btn-search");
     const quickBtn = container.querySelector<HTMLButtonElement>("#m-btn-quick-reader");
+    if (drawerBtn) {
+      const existingDot = drawerBtn.querySelector(".nav-update-dot");
+      if (showUpdateDot && !existingDot) {
+        drawerBtn.insertAdjacentHTML(
+          "beforeend",
+          '<span class="nav-update-dot" aria-hidden="true"></span>',
+        );
+      } else if (!showUpdateDot && existingDot) {
+        existingDot.remove();
+      }
+    }
     if (titleBtn) titleBtn.title = title;
     if (titleText) titleText.textContent = title;
     if (searchBtn) {
@@ -921,7 +934,10 @@ function renderMobileTopbar(container: HTMLElement, handlers: MobileChromeHandle
   mountedTopbarLang = uiLang;
   container.innerHTML = `
     <div class="mobile-topbar">
-      <button class="icon-btn" id="m-btn-drawer" aria-label="${escapeAttr(tr("mobile_open_menu"))}">${Icons.menu()}</button>
+      <button class="icon-btn" id="m-btn-drawer" aria-label="${escapeAttr(tr("mobile_open_menu"))}">
+        ${Icons.menu()}
+        ${showUpdateDot ? '<span class="nav-update-dot" aria-hidden="true"></span>' : ""}
+      </button>
       <button class="mobile-book-title-btn" id="m-btn-title" title="${escapeAttr(title)}">
         <span class="mobile-book-title-text">${escapeHtml(title)}</span>
       </button>

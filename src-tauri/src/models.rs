@@ -383,6 +383,8 @@ pub struct Settings {
     pub last_book_id: Option<String>,
     pub library_view_mode: LibraryViewMode,
     pub library_sort_by: LibrarySortBy,
+    pub check_updates_on_startup: bool,
+    pub dismissed_update_version: Option<String>,
 }
 
 impl Default for Settings {
@@ -408,6 +410,8 @@ impl Default for Settings {
             last_book_id: None,
             library_view_mode: LibraryViewMode::Gallery,
             library_sort_by: LibrarySortBy::Recent,
+            check_updates_on_startup: true,
+            dismissed_update_version: None,
         }
     }
 }
@@ -761,6 +765,8 @@ pub struct AppBootstrap {
     pub data_dir: String,
     pub media_base_url: String,
     pub platform: String,
+    pub arch: String,
+    pub app_version: String,
     pub voice_cloning_enabled: bool,
     pub settings: Settings,
     pub library: Vec<BookMeta>,
@@ -770,6 +776,19 @@ pub struct AppBootstrap {
     pub voices: Vec<VoiceInfo>,
     pub mp3_native_available: bool,
     pub ffmpeg_available: bool,
+}
+
+/// Result returned by Path 1 GitHub Releases update checks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub release_url: String,
+    pub download_url: String,
+    pub asset_name: String,
+    pub release_notes: String,
+    pub published_at: Option<String>,
 }
 
 /// Download progress payload emitted over `download:progress`.

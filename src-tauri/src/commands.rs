@@ -15,7 +15,7 @@ use crate::models::{
     ExportProgressEvent, ExportRequest, IgnoreRule, LanguageModelStatus, LibraryFolder,
     PronunciationRule, QwenModelStatus, QwenModelVariant, QwenVariantStatus, SentenceItem,
     SetQwenVariantResponse, SetTtsLanguageResponse, Settings, SleepTimerStatus, TtsStateEvent,
-    VoiceInfo,
+    UpdateCheckResult, VoiceInfo,
 };
 use crate::paths::AppPaths;
 use crate::sleep_timer::SleepTimer;
@@ -114,15 +114,7 @@ fn build_bootstrap(storage: &Storage, tts: &TtsController) -> AppBootstrap {
     } else {
         tts.engine().pocket().is_language_loaded(settings.tts_language)
     };
-    let platform = if cfg!(target_os = "android") {
-        "android"
-    } else if cfg!(target_os = "macos") {
-        "macos"
-    } else if cfg!(target_os = "windows") {
-        "windows"
-    } else {
-        "linux"
-    };
+    let platform = current_platform();
     AppBootstrap {
         model_ready: paths.any_tts_model_ready(),
         engine_loaded,
@@ -138,6 +130,8 @@ fn build_bootstrap(storage: &Storage, tts: &TtsController) -> AppBootstrap {
         data_dir: paths.data_dir.to_string_lossy().into_owned(),
         media_base_url: media_base_url().to_string(),
         platform: platform.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
         voice_cloning_enabled,
         settings,
         library: storage.library(),
@@ -1525,6 +1519,62 @@ pub fn open_folder_in_explorer(path: String) -> Result<(), String> {
                 .spawn()
                 .map_err(|e| format!("Failed opening file manager: {e}"))?;
         }
+        Ok(())
+    }
+}
+
+fn current_platform() -> &'static str {
+    if cfg!(target_os = "android") {
+        "android"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
+#[tauri::command]
+pub async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateCheckResult, String> {
+    crate::updater::fetch_latest_release(
+        state.downloader.http_client(),
+        env!("CARGO_PKG_VERSION"),
+        current_platform(),
+        std::env::consts::ARCH,
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let clean_url = crate::updater::validate_allowed_external_url(&url)?;
+    #[cfg(target_os = "android")]
+    {
+        crate::media_keys::open_android_external_url(&clean_url)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", &clean_url])
+            .spawn()
+            .map_err(|e| format!("Failed opening browser: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&clean_url)
+            .spawn()
+            .map_err(|e| format!("Failed opening browser: {e}"))?;
+        Ok(())
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos"), not(target_os = "android")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&clean_url)
+            .spawn()
+            .map_err(|e| format!("Failed opening browser: {e}"))?;
         Ok(())
     }
 }

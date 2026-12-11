@@ -12,6 +12,7 @@ mod sleep_timer;
 mod storage;
 mod text_pipeline;
 mod tts;
+mod updater;
 mod voices;
 mod window_state;
 
@@ -157,6 +158,8 @@ pub fn run() {
             commands::get_export_progress,
             commands::set_sleep_timer,
             commands::open_folder_in_explorer,
+            commands::check_for_updates,
+            commands::open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("Error while running BookReader");

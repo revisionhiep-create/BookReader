@@ -2,6 +2,7 @@ package com.bookreader.android
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
@@ -223,6 +224,16 @@ class MainActivity : TauriActivity() {
         }
       }
       return totalBytes
+    }
+
+    @JvmStatic
+    fun openExternalUrl(urlString: String) {
+      val ctx = appContext ?: throw IllegalStateException("Android application context not initialized")
+      val uri = Uri.parse(urlString)
+      val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      ctx.startActivity(intent)
     }
   }
 }
