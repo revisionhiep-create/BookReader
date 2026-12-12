@@ -17,6 +17,13 @@ Adaptive Android port of **BookReader** powered by **Tauri v2**, **Phonon 31M** 
 4. Open **BookReader** and tap **Allow** on the notification prompt so lock-screen and notification media controls work during background reading.
 5. On first launch, choose your language (**English** with Phonon 31M ~65 MB, or **French / German / Spanish / Portuguese / Italian / Dutch** with Kyutai Pocket TTS ~209 MB) and tap **Download**, then tap **Import Book** to open a PDF, EPUB, DOCX, or TXT file. You can switch UI language or download additional voice languages anytime in **Settings**.
 
+### Updating & Audio Interruptions
+- **In-App Updates (`Settings → General`):** BookReader checks GitHub Releases automatically on startup (configurable under **Settings → General**) or when you tap **Check for Updates**, letting you download and install newer signed APKs in place without losing your books or preferences.
+- **Audio Interruptions (`Settings → General → Audio Interruptions`):**
+  - **Notifications & text pings:** Defaults to **Lower volume briefly (duck)** so narration keeps playing smoothly over short alerts (configurable to **Pause and auto-resume** or **Pause and stay paused**).
+  - **Calls, alarms & voice prompts:** Defaults to **Pause and auto-resume** once the call or prompt ends (configurable to **Pause and stay paused**).
+  - **Other media apps (YouTube, Spotify, videos):** Defaults to **Pause and stay paused** (configurable to **Keep playing**).
+
 ---
 
 ## 1. Adaptive Screen Sizes

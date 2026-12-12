@@ -45,12 +45,12 @@ See [android/README.md](android/README.md) for full Android details, tablet/fold
 2. Open the downloaded `.apk` from your browser downloads or **Files** app. If prompted, allow **"Install unknown apps"** for that browser/file manager (Developer Mode / USB debugging is **not** required — `com.bookreader.android` is signed and registered in Android Developer Console).
 3. Launch **BookReader** and allow **Notifications** when prompted so background/lock-screen playback controls appear.
 4. Choose your preferred language (**English** with Phonon 31M ~65 MB, or **French / German / Spanish / Portuguese / Italian / Dutch** with Kyutai Pocket TTS ~209 MB) and tap **Download**, then tap **Import Book** to open a **PDF**, **EPUB**, **DOCX**, or **TXT** file.
-*(Note: Voice Cloning is intentionally excluded on Android to keep mobile size and memory low; all 7 offline TTS languages, full 7-language UI, swipeable bottom sheets, adjustable captions, background narration, and WAV/MP3 export are included.)*
+*(Note: Voice Cloning is intentionally excluded on Android to keep mobile size and memory low; all 7 offline TTS languages, full 7-language UI, swipeable bottom sheets, adjustable captions, background narration with configurable **Audio Interruptions** in **Settings → General**, and WAV/MP3 export are included.)*
 
 ### First-Time Setup & Reading
 1. **First-Time Voice Engine Setup**: Select your language (auto-detected from your system locale, changeable anytime in **Settings**) and click **Download** to install Phonon 31M (~65 MB for English) or Kyutai Pocket TTS (~209 MB for FR/DE/ES/PT/IT/NL) into `BookReader_Data/models/`.
 2. **Open a Book & Listen**: Click **Import Book** (or open **Library**) and pick a **PDF**, **EPUB**, **DOCX**, or **TXT** file — or on **Windows** and **macOS**, drag and drop files or folders straight from File Explorer or Finder onto the BookReader window. Click any sentence to jump, or press `Space` to Play/Pause.
-3. **Switch Languages, Voices, or Clone a Custom Voice**: Download or switch between any of the 7 TTS languages in **Settings → Language & Voice Models**, browse language-filtered voices in the **Voice Picker** (with native flagship speakers pinned first), or open **Voice Cloning** (`0.6B-Base` ~2.5 GB or `1.7B-Base` ~4.5 GB) with a 3–30s audio clip (uses NVIDIA CUDA on Windows if available, Apple Metal GPU on Apple Silicon, or CPU fallback).
+3. **Switch Languages, Voices, or Clone a Custom Voice**: Download or switch between any of the 7 TTS languages in **Settings → Languages**, browse language-filtered voices in the **Voice Picker** (with native flagship speakers pinned first), or open **Voice Cloning** (`0.6B-Base` ~2.5 GB or `1.7B-Base` ~4.5 GB) with a 3–30s audio clip (uses NVIDIA CUDA on Windows if available, Apple Metal GPU on Apple Silicon, or CPU fallback).
 4. **Controls**: Toggle **Closed Captions (CC)** (`A-`/`21px`/`A+`), zoom with `Ctrl`/`⌘` + `+/-` or `Ctrl`/`⌘` + Wheel, toggle **Dark Page** on PDFs, and drag **Header & Footer Ignore Margins** on PDFs.
 
 ---
@@ -107,6 +107,9 @@ All 7 languages are **ungated** on Hugging Face (no account or API key required)
   - Full-document search (`Ctrl+F`), chapter Table of Contents, automatic position saving with instant bookmark jump, a startup/model-warmup & PDF indexing status banner, chapter/minute sleep timers, and multi-minute offline **WAV / MP3** export with live progress bars.
 - **Persistent Window Placement & Multi-Monitor Safeguards**:
   - Remembers your window position, size, and maximized state across launches, and automatically relocates onto active screen real estate if a previously used monitor is disconnected.
+- **Tabbed Settings, In-App Update Checks & Android Audio Interruptions**:
+  - Organized **Settings** (**General**, **Languages**, **Pauses**, **Cleanup**, **Reading**) with live typography previews and an in-app **GitHub Releases** update checker under **Settings → General** across Windows, macOS, and Android.
+  - On **Android**, **Settings → General → Audio Interruptions** lets you configure how narration reacts to text/notification pings (defaults to briefly lowering volume), calls/alarms/voice prompts (defaults to pausing and auto-resuming), and other media apps like YouTube or Spotify (defaults to pausing and staying paused).
 
 ---
 
@@ -139,7 +142,7 @@ BookReader automatically initializes two folders:
   - `BookReader_Data/books/` — imported copies of your books and cached assets
   - `BookReader_Data/covers/` — cached EPUB and PDF Page 1 cover thumbnails for Library views and system/lock-screen media controls
 - **User Preferences** (`%APPDATA%\Bookreader\` on Windows, `~/Library/Application Support/Bookreader/` on macOS, private app storage on Android):
-  - Saved immediately on every setting change: UI language (`ui_language`), active TTS language (`tts_language`), theme, voice, speed, typography, zoom, caption font size, pause durations, dark PDF page state, PDF reflow state, library view mode & sort order, pronunciation rules, ignore rules, library folders (`folders.json`), reading progress/bookmarks, and saved desktop window geometry (`window_state.json`).
+  - Saved immediately on every setting change: UI language (`ui_language`), active TTS language (`tts_language`), theme, voice, speed, typography, zoom, caption font size, pause durations, dark PDF page state, PDF reflow state, library view mode & sort order, pronunciation rules, ignore rules, library folders (`folders.json`), reading progress/bookmarks, Android audio interruption preferences, update-check preferences, and saved desktop window geometry (`window_state.json`).
 
 ---
 
