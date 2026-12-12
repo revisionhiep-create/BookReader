@@ -356,6 +356,11 @@ export function installPreviewMock(): void {
     library_sort_by: "recent",
     check_updates_on_startup: true,
     dismissed_update_version: null,
+    audio_interruptions: {
+      notifications: "duck",
+      calls_and_alarms: "pause_resume",
+      other_media: "pause_stay",
+    },
   };
 
   let sleepTimer: SleepTimerStatus = { active: false, mode: "off", remaining_sec: null };

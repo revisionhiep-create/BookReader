@@ -12,6 +12,80 @@ pub enum BracketMode {
     Keep,
 }
 
+/// How Android narration responds to short, duckable notifications (`AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationAudioBehavior {
+    #[default]
+    Duck,
+    PauseResume,
+    PauseStay,
+}
+
+/// How Android narration responds to temporary interruptions like calls and alarms (`AUDIOFOCUS_LOSS_TRANSIENT`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TransientAudioBehavior {
+    #[default]
+    PauseResume,
+    PauseStay,
+}
+
+/// How Android narration responds when another media app starts playing (`AUDIOFOCUS_LOSS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OtherMediaAudioBehavior {
+    #[default]
+    PauseStay,
+    KeepPlaying,
+}
+
+/// Android audio focus / interruption preferences persisted inside `Settings`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioInterruptionSettings {
+    pub notifications: NotificationAudioBehavior,
+    pub calls_and_alarms: TransientAudioBehavior,
+    pub other_media: OtherMediaAudioBehavior,
+}
+
+impl Default for AudioInterruptionSettings {
+    fn default() -> Self {
+        Self {
+            notifications: NotificationAudioBehavior::Duck,
+            calls_and_alarms: TransientAudioBehavior::PauseResume,
+            other_media: OtherMediaAudioBehavior::PauseStay,
+        }
+    }
+}
+
+impl AudioInterruptionSettings {
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn notification_code(self) -> i32 {
+        match self.notifications {
+            NotificationAudioBehavior::Duck => 0,
+            NotificationAudioBehavior::PauseResume => 1,
+            NotificationAudioBehavior::PauseStay => 2,
+        }
+    }
+
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn calls_and_alarms_code(self) -> i32 {
+        match self.calls_and_alarms {
+            TransientAudioBehavior::PauseResume => 0,
+            TransientAudioBehavior::PauseStay => 1,
+        }
+    }
+
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn other_media_code(self) -> i32 {
+        match self.other_media {
+            OtherMediaAudioBehavior::PauseStay => 0,
+            OtherMediaAudioBehavior::KeepPlaying => 1,
+        }
+    }
+}
+
 /// Library display layout mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -385,6 +459,7 @@ pub struct Settings {
     pub library_sort_by: LibrarySortBy,
     pub check_updates_on_startup: bool,
     pub dismissed_update_version: Option<String>,
+    pub audio_interruptions: AudioInterruptionSettings,
 }
 
 impl Default for Settings {
@@ -412,6 +487,7 @@ impl Default for Settings {
             library_sort_by: LibrarySortBy::Recent,
             check_updates_on_startup: true,
             dismissed_update_version: None,
+            audio_interruptions: AudioInterruptionSettings::default(),
         }
     }
 }
@@ -932,5 +1008,59 @@ mod tests {
 
         let legacy_book: BookMeta = serde_json::from_str(r#"{"id":"b1","title":"Test"}"#).unwrap();
         assert_eq!(legacy_book.folder_id, None);
+    }
+
+    #[test]
+    fn audio_interruption_settings_defaults_serde_and_jni_codes() {
+        let def = AudioInterruptionSettings::default();
+        assert_eq!(def.notifications, NotificationAudioBehavior::Duck);
+        assert_eq!(def.calls_and_alarms, TransientAudioBehavior::PauseResume);
+        assert_eq!(def.other_media, OtherMediaAudioBehavior::PauseStay);
+        assert_eq!(def.notification_code(), 0);
+        assert_eq!(def.calls_and_alarms_code(), 0);
+        assert_eq!(def.other_media_code(), 0);
+
+        // Legacy Settings JSON without audio_interruptions deserializes to defaults.
+        let legacy: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(legacy.audio_interruptions, AudioInterruptionSettings::default());
+
+        // Partial audio_interruptions JSON fills missing fields with defaults.
+        let partial: Settings =
+            serde_json::from_str(r#"{"audio_interruptions":{"notifications":"pause_stay"}}"#)
+                .unwrap();
+        assert_eq!(
+            partial.audio_interruptions.notifications,
+            NotificationAudioBehavior::PauseStay
+        );
+        assert_eq!(
+            partial.audio_interruptions.calls_and_alarms,
+            TransientAudioBehavior::PauseResume
+        );
+        assert_eq!(
+            partial.audio_interruptions.other_media,
+            OtherMediaAudioBehavior::PauseStay
+        );
+
+        let custom = AudioInterruptionSettings {
+            notifications: NotificationAudioBehavior::PauseResume,
+            calls_and_alarms: TransientAudioBehavior::PauseStay,
+            other_media: OtherMediaAudioBehavior::KeepPlaying,
+        };
+        let json = serde_json::to_string(&custom).unwrap();
+        assert_eq!(
+            json,
+            r#"{"notifications":"pause_resume","calls_and_alarms":"pause_stay","other_media":"keep_playing"}"#
+        );
+        let round_tripped: AudioInterruptionSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(round_tripped, custom);
+        assert_eq!(round_tripped.notification_code(), 1);
+        assert_eq!(round_tripped.calls_and_alarms_code(), 1);
+        assert_eq!(round_tripped.other_media_code(), 1);
+
+        let stay_notif = AudioInterruptionSettings {
+            notifications: NotificationAudioBehavior::PauseStay,
+            ..Default::default()
+        };
+        assert_eq!(stay_notif.notification_code(), 2);
     }
 }

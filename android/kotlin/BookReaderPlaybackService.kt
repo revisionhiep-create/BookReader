@@ -38,13 +38,32 @@ class BookReaderPlaybackService : Service() {
     private var noisyReceiverRegistered = false
     private var isForeground = false
     private var hasAudioFocus = false
+    private var pausedByTransientFocusLoss = false
+    private var awaitingTransientPauseAck = false
+    private var pendingAutoResume = false
+    private var focusSuppressedByKeepPlaying = false
+    private var focusRequestWillPauseWhenDucked: Boolean? = null
+    private var focusRequestContentType: Int? = null
     private var lastStartId: Int = -1
     private var cachedCoverPath: String? = null
     private var cachedCoverBitmap: Bitmap? = null
 
+    private val duckRestoreRunnable = Runnable {
+        safeNativeSetDucking(false)
+    }
+
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
+        handleAudioFocusChange(change)
+    }
+
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                pausedByTransientFocusLoss = false
+                awaitingTransientPauseAck = false
+                pendingAutoResume = false
+                focusSuppressedByKeepPlaying = false
+                abandonAudioFocus()
                 safeNativeAction(ACTION_PAUSE)
             }
         }
@@ -62,6 +81,10 @@ class BookReaderPlaybackService : Service() {
         mediaSession = MediaSession(this, "BookReaderSession").apply {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() {
+                    pausedByTransientFocusLoss = false
+                    awaitingTransientPauseAck = false
+                    pendingAutoResume = false
+                    focusSuppressedByKeepPlaying = false
                     if (requestAudioFocus()) {
                         safeNativeAction(ACTION_PLAY)
                     } else {
@@ -70,10 +93,20 @@ class BookReaderPlaybackService : Service() {
                 }
 
                 override fun onPause() {
+                    pausedByTransientFocusLoss = false
+                    awaitingTransientPauseAck = false
+                    pendingAutoResume = false
+                    focusSuppressedByKeepPlaying = false
+                    abandonAudioFocus()
                     safeNativeAction(ACTION_PAUSE)
                 }
 
                 override fun onStop() {
+                    pausedByTransientFocusLoss = false
+                    awaitingTransientPauseAck = false
+                    pendingAutoResume = false
+                    focusSuppressedByKeepPlaying = false
+                    abandonAudioFocus()
                     safeNativeAction(ACTION_PAUSE)
                 }
 
@@ -105,8 +138,25 @@ class BookReaderPlaybackService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
         when (intent?.action) {
-            INTENT_ACTION_PLAY -> safeNativeAction(ACTION_PLAY)
-            INTENT_ACTION_PAUSE -> safeNativeAction(ACTION_PAUSE)
+            INTENT_ACTION_PLAY -> {
+                pausedByTransientFocusLoss = false
+                awaitingTransientPauseAck = false
+                pendingAutoResume = false
+                focusSuppressedByKeepPlaying = false
+                if (requestAudioFocus()) {
+                    safeNativeAction(ACTION_PLAY)
+                } else {
+                    safeNativeAction(ACTION_PAUSE)
+                }
+            }
+            INTENT_ACTION_PAUSE -> {
+                pausedByTransientFocusLoss = false
+                awaitingTransientPauseAck = false
+                pendingAutoResume = false
+                focusSuppressedByKeepPlaying = false
+                abandonAudioFocus()
+                safeNativeAction(ACTION_PAUSE)
+            }
             INTENT_ACTION_PREV -> safeNativeAction(ACTION_PREV)
             INTENT_ACTION_NEXT -> safeNativeAction(ACTION_NEXT)
             else -> {
@@ -199,13 +249,24 @@ class BookReaderPlaybackService : Service() {
         currentPaused = paused
 
         if (playing) {
-            if (!hasAudioFocus && !requestAudioFocus()) {
-                safeNativeAction(ACTION_PAUSE)
+            if (!awaitingTransientPauseAck) {
+                pausedByTransientFocusLoss = false
+                pendingAutoResume = false
+                if (!hasAudioFocus && !focusSuppressedByKeepPlaying && !requestAudioFocus()) {
+                    safeNativeAction(ACTION_PAUSE)
+                }
+                acquireWakeLockInternal()
             }
-            acquireWakeLockInternal()
         } else {
+            awaitingTransientPauseAck = false
+            setDucked(false)
+            focusSuppressedByKeepPlaying = false
             releaseWakeLockInternal()
-            abandonAudioFocus()
+            if (!(paused && (pausedByTransientFocusLoss || pendingAutoResume))) {
+                pausedByTransientFocusLoss = false
+                pendingAutoResume = false
+                abandonAudioFocus()
+            }
         }
 
         val stateCode = when {
@@ -326,30 +387,161 @@ class BookReaderPlaybackService : Service() {
         )
     }
 
+    private fun setDucked(ducked: Boolean) {
+        mainHandler.removeCallbacks(duckRestoreRunnable)
+        safeNativeSetDucking(ducked)
+        if (ducked) {
+            mainHandler.postDelayed(duckRestoreRunnable, DUCK_RESTORE_FALLBACK_MS)
+        }
+    }
+
+    private fun handleAudioFocusChange(change: Int) {
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                when (notificationPolicy) {
+                    POLICY_NOTIF_DUCK -> {
+                        setDucked(true)
+                    }
+                    POLICY_NOTIF_PAUSE_RESUME -> {
+                        setDucked(false)
+                        hasAudioFocus = false
+                        pendingAutoResume = false
+                        if (currentPlaying) {
+                            pausedByTransientFocusLoss = true
+                            awaitingTransientPauseAck = true
+                            safeNativeAction(ACTION_PAUSE)
+                        }
+                    }
+                    else -> {
+                        setDucked(false)
+                        hasAudioFocus = false
+                        pausedByTransientFocusLoss = false
+                        awaitingTransientPauseAck = false
+                        pendingAutoResume = false
+                        abandonAudioFocus()
+                        if (currentPlaying) {
+                            safeNativeAction(ACTION_PAUSE)
+                        }
+                    }
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                setDucked(false)
+                hasAudioFocus = false
+                if (transientPolicy == POLICY_TRANSIENT_PAUSE_RESUME) {
+                    pendingAutoResume = false
+                    if (currentPlaying) {
+                        pausedByTransientFocusLoss = true
+                        awaitingTransientPauseAck = true
+                        safeNativeAction(ACTION_PAUSE)
+                    }
+                } else {
+                    pausedByTransientFocusLoss = false
+                    awaitingTransientPauseAck = false
+                    pendingAutoResume = false
+                    abandonAudioFocus()
+                    if (currentPlaying) {
+                        safeNativeAction(ACTION_PAUSE)
+                    }
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                setDucked(false)
+                hasAudioFocus = false
+                pausedByTransientFocusLoss = false
+                awaitingTransientPauseAck = false
+                pendingAutoResume = false
+                if (otherMediaPolicy == POLICY_OTHER_KEEP_PLAYING) {
+                    focusSuppressedByKeepPlaying = true
+                } else {
+                    focusSuppressedByKeepPlaying = false
+                    abandonAudioFocus()
+                    if (currentPlaying) {
+                        safeNativeAction(ACTION_PAUSE)
+                    }
+                }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                setDucked(false)
+                hasAudioFocus = true
+                focusSuppressedByKeepPlaying = false
+                awaitingTransientPauseAck = false
+                if (pausedByTransientFocusLoss) {
+                    pausedByTransientFocusLoss = false
+                    if (currentPaused || currentPlaying) {
+                        pendingAutoResume = true
+                        safeNativeAction(ACTION_PLAY)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun onAudioFocusPolicyChanged() {
+        setDucked(false)
+        if (otherMediaPolicy != POLICY_OTHER_KEEP_PLAYING) {
+            focusSuppressedByKeepPlaying = false
+        }
+        if (pausedByTransientFocusLoss &&
+            notificationPolicy != POLICY_NOTIF_PAUSE_RESUME &&
+            transientPolicy != POLICY_TRANSIENT_PAUSE_RESUME
+        ) {
+            pausedByTransientFocusLoss = false
+            awaitingTransientPauseAck = false
+            pendingAutoResume = false
+            abandonAudioFocus()
+        }
+
+        val willPauseWhenDucked = notificationPolicy != POLICY_NOTIF_DUCK
+        val contentType = if (willPauseWhenDucked) {
+            AudioAttributes.CONTENT_TYPE_SPEECH
+        } else {
+            AudioAttributes.CONTENT_TYPE_MUSIC
+        }
+        if (focusRequest != null &&
+            (focusRequestWillPauseWhenDucked != willPauseWhenDucked || focusRequestContentType != contentType)
+        ) {
+            if (hasAudioFocus) {
+                abandonAudioFocus()
+                focusRequest = null
+                focusRequestWillPauseWhenDucked = null
+                focusRequestContentType = null
+                if (currentPlaying && !requestAudioFocus()) {
+                    safeNativeAction(ACTION_PAUSE)
+                }
+            } else if (!pausedByTransientFocusLoss) {
+                focusRequest = null
+                focusRequestWillPauseWhenDucked = null
+                focusRequestContentType = null
+            }
+        }
+    }
+
     private fun requestAudioFocus(): Boolean {
         val am = audioManager ?: return true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            if (focusRequest == null) {
+            val willPauseWhenDucked = notificationPolicy != POLICY_NOTIF_DUCK
+            val contentType = if (willPauseWhenDucked) {
+                AudioAttributes.CONTENT_TYPE_SPEECH
+            } else {
+                AudioAttributes.CONTENT_TYPE_MUSIC
+            }
+            if (focusRequest == null ||
+                focusRequestWillPauseWhenDucked != willPauseWhenDucked ||
+                focusRequestContentType != contentType
+            ) {
                 focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setWillPauseWhenDucked(true)
+                    .setWillPauseWhenDucked(willPauseWhenDucked)
                     .setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .setContentType(contentType)
                             .build()
                     )
-                    .setOnAudioFocusChangeListener { change ->
-                        if (change == AudioManager.AUDIOFOCUS_LOSS ||
-                            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
-                            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK
-                        ) {
-                            hasAudioFocus = false
-                            safeNativeAction(ACTION_PAUSE)
-                        } else if (change == AudioManager.AUDIOFOCUS_GAIN) {
-                            hasAudioFocus = true
-                        }
-                    }
+                    .setOnAudioFocusChangeListener(audioFocusChangeListener, mainHandler)
                     .build()
+                focusRequestWillPauseWhenDucked = willPauseWhenDucked
+                focusRequestContentType = contentType
             }
             val res = focusRequest?.let { am.requestAudioFocus(it) } ?: AudioManager.AUDIOFOCUS_REQUEST_FAILED
             hasAudioFocus = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
@@ -360,6 +552,7 @@ class BookReaderPlaybackService : Service() {
     }
 
     private fun abandonAudioFocus() {
+        setDucked(false)
         hasAudioFocus = false
         val am = audioManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -401,6 +594,11 @@ class BookReaderPlaybackService : Service() {
 
     override fun onDestroy() {
         isForeground = false
+        pausedByTransientFocusLoss = false
+        awaitingTransientPauseAck = false
+        pendingAutoResume = false
+        focusSuppressedByKeepPlaying = false
+        setDucked(false)
         releaseWakeLockInternal()
         abandonAudioFocus()
         if (noisyReceiverRegistered) {
@@ -448,10 +646,25 @@ class BookReaderPlaybackService : Service() {
         private const val EXTRA_PLAYING = "playing"
         private const val EXTRA_PAUSED = "paused"
 
+        private const val POLICY_NOTIF_DUCK = 0
+        private const val POLICY_NOTIF_PAUSE_RESUME = 1
+        private const val POLICY_NOTIF_PAUSE_STAY = 2
+        private const val POLICY_TRANSIENT_PAUSE_RESUME = 0
+        private const val POLICY_TRANSIENT_PAUSE_STAY = 1
+        private const val POLICY_OTHER_PAUSE_STAY = 0
+        private const val POLICY_OTHER_KEEP_PLAYING = 1
+        private const val DUCK_RESTORE_FALLBACK_MS = 15_000L
+
         @Volatile
         private var appContext: Context? = null
         @Volatile
         private var instance: BookReaderPlaybackService? = null
+        @Volatile
+        private var notificationPolicy: Int = POLICY_NOTIF_DUCK
+        @Volatile
+        private var transientPolicy: Int = POLICY_TRANSIENT_PAUSE_RESUME
+        @Volatile
+        private var otherMediaPolicy: Int = POLICY_OTHER_PAUSE_STAY
         @Volatile
         private var currentTitle: String = "BookReader"
         @Volatile
@@ -479,6 +692,9 @@ class BookReaderPlaybackService : Service() {
         @JvmStatic
         external fun nativeOnMediaAction(action: Int)
 
+        @JvmStatic
+        external fun nativeSetAudioDucking(ducked: Boolean)
+
         private fun safeBindJvm() {
             try {
                 nativeBindJvm()
@@ -490,6 +706,36 @@ class BookReaderPlaybackService : Service() {
             try {
                 nativeOnMediaAction(action)
             } catch (_: UnsatisfiedLinkError) {
+            }
+        }
+
+        private fun safeNativeSetDucking(ducked: Boolean) {
+            try {
+                nativeSetAudioDucking(ducked)
+            } catch (_: UnsatisfiedLinkError) {
+            }
+        }
+
+        @JvmStatic
+        fun updateAudioFocusPolicyFromNative(
+            notificationBehavior: Int,
+            transientBehavior: Int,
+            otherMediaBehavior: Int
+        ) {
+            notificationPolicy = when (notificationBehavior) {
+                POLICY_NOTIF_DUCK, POLICY_NOTIF_PAUSE_RESUME, POLICY_NOTIF_PAUSE_STAY -> notificationBehavior
+                else -> POLICY_NOTIF_DUCK
+            }
+            transientPolicy = when (transientBehavior) {
+                POLICY_TRANSIENT_PAUSE_RESUME, POLICY_TRANSIENT_PAUSE_STAY -> transientBehavior
+                else -> POLICY_TRANSIENT_PAUSE_RESUME
+            }
+            otherMediaPolicy = when (otherMediaBehavior) {
+                POLICY_OTHER_PAUSE_STAY, POLICY_OTHER_KEEP_PLAYING -> otherMediaBehavior
+                else -> POLICY_OTHER_PAUSE_STAY
+            }
+            mainHandler.post {
+                instance?.onAudioFocusPolicyChanged()
             }
         }
 

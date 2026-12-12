@@ -9,9 +9,13 @@ import { Icons } from "../icons";
 import { isAndroidPlatform, persistSettings, state, syncServerSettings } from "../state";
 import { invoke } from "../tauri_bridge";
 import type {
+  AudioInterruptionSettings,
   BracketMode,
   LanguageModelStatus,
+  NotificationAudioBehavior,
+  OtherMediaAudioBehavior,
   SetTtsLanguageResponse,
+  TransientAudioBehavior,
   VoiceInfo,
 } from "../types";
 import { escapeAttr, escapeHtml } from "./sidebar";
@@ -252,9 +256,14 @@ function renderGeneralTab(isAndroid: boolean): string {
   const settingsDirLabel = isMac ? tr("settings_dir_mac") : tr("settings_dir_appdata");
   const openSettingsBtnLabel = isMac ? tr("settings_btn_open_mac") : tr("settings_btn_open_appdata");
 
-  const appVersion = state.bootstrap?.app_version || "1.5.0";
+  const appVersion = state.bootstrap?.app_version || "1.5.1";
   const platformLabel = resolvePlatformLabel();
   const isChecking = state.updateStatus === "checking";
+  const ai: AudioInterruptionSettings = s.audio_interruptions ?? {
+    notifications: "duck",
+    calls_and_alarms: "pause_resume",
+    other_media: "pause_stay",
+  };
 
   return `
     <div class="setting-group">
@@ -298,6 +307,44 @@ function renderGeneralTab(isAndroid: boolean): string {
     ${
       isAndroid
         ? `
+      <div class="setting-group" id="settings-audio-interruptions">
+        <div class="setting-section-intro">
+          <strong>${escapeHtml(tr("settings_audio_interruptions_title"))}</strong>
+          <span class="setting-row-desc">${escapeHtml(tr("settings_audio_interruptions_desc"))}</span>
+        </div>
+        <div class="setting-row">
+          <div class="br-toggle-copy">
+            <label for="set-audio-notif">${escapeHtml(tr("settings_audio_notif_label"))}</label>
+            <span class="setting-row-desc">${escapeHtml(tr("settings_audio_notif_desc"))}</span>
+          </div>
+          <select id="set-audio-notif">
+            <option value="duck" ${ai.notifications === "duck" ? "selected" : ""}>${escapeHtml(tr("settings_audio_opt_duck"))}</option>
+            <option value="pause_resume" ${ai.notifications === "pause_resume" ? "selected" : ""}>${escapeHtml(tr("settings_audio_opt_pause_resume"))}</option>
+            <option value="pause_stay" ${ai.notifications === "pause_stay" ? "selected" : ""}>${escapeHtml(tr("settings_audio_opt_pause_stay"))}</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <div class="br-toggle-copy">
+            <label for="set-audio-transient">${escapeHtml(tr("settings_audio_transient_label"))}</label>
+            <span class="setting-row-desc">${escapeHtml(tr("settings_audio_transient_desc"))}</span>
+          </div>
+          <select id="set-audio-transient">
+            <option value="pause_resume" ${ai.calls_and_alarms === "pause_resume" ? "selected" : ""}>${escapeHtml(tr("settings_audio_opt_pause_resume"))}</option>
+            <option value="pause_stay" ${ai.calls_and_alarms === "pause_stay" ? "selected" : ""}>${escapeHtml(tr("settings_audio_opt_pause_stay"))}</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <div class="br-toggle-copy">
+            <label for="set-audio-other-media">${escapeHtml(tr("settings_audio_other_media_label"))}</label>
+            <span class="setting-row-desc">${escapeHtml(tr("settings_audio_other_media_desc"))}</span>
+          </div>
+          <select id="set-audio-other-media">
+            <option value="pause_stay" ${ai.other_media === "pause_stay" ? "selected" : ""}>${escapeHtml(tr("settings_audio_opt_pause_stay"))}</option>
+            <option value="keep_playing" ${ai.other_media === "keep_playing" ? "selected" : ""}>${escapeHtml(tr("settings_audio_opt_keep_playing"))}</option>
+          </select>
+        </div>
+      </div>
+
       <div class="setting-group">
         <strong>${escapeHtml(tr("settings_storage_cache_title"))}</strong>
         <div class="storage-summary-grid">
@@ -736,6 +783,34 @@ function bindGeneralTabEvents(
     const checked = (e.target as HTMLInputElement).checked;
     void persistSettings({ check_updates_on_startup: checked });
     flashSavedPill(container);
+  });
+
+  const persistAudioInterruption = (patch: Partial<AudioInterruptionSettings>) => {
+    const current: AudioInterruptionSettings = state.settings.audio_interruptions ?? {
+      notifications: "duck",
+      calls_and_alarms: "pause_resume",
+      other_media: "pause_stay",
+    };
+    void persistSettings({ audio_interruptions: { ...current, ...patch } });
+    flashSavedPill(container);
+  };
+
+  container.querySelector<HTMLSelectElement>("#set-audio-notif")?.addEventListener("change", (e) => {
+    persistAudioInterruption({
+      notifications: (e.target as HTMLSelectElement).value as NotificationAudioBehavior,
+    });
+  });
+
+  container.querySelector<HTMLSelectElement>("#set-audio-transient")?.addEventListener("change", (e) => {
+    persistAudioInterruption({
+      calls_and_alarms: (e.target as HTMLSelectElement).value as TransientAudioBehavior,
+    });
+  });
+
+  container.querySelector<HTMLSelectElement>("#set-audio-other-media")?.addEventListener("change", (e) => {
+    persistAudioInterruption({
+      other_media: (e.target as HTMLSelectElement).value as OtherMediaAudioBehavior,
+    });
   });
 
   container.querySelector("#btn-open-appdata")?.addEventListener("click", async () => {

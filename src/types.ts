@@ -9,6 +9,15 @@ export type ExportScope = "entire_book" | "range";
 export type QwenModelVariant = "0.6b" | "1.7b";
 export type LibraryViewMode = "gallery" | "list";
 export type LibrarySortBy = "recent" | "title" | "date_added";
+export type NotificationAudioBehavior = "duck" | "pause_resume" | "pause_stay";
+export type TransientAudioBehavior = "pause_resume" | "pause_stay";
+export type OtherMediaAudioBehavior = "pause_stay" | "keep_playing";
+
+export interface AudioInterruptionSettings {
+  notifications: NotificationAudioBehavior;
+  calls_and_alarms: TransientAudioBehavior;
+  other_media: OtherMediaAudioBehavior;
+}
 
 export interface LibraryFolder {
   id: string;
@@ -71,6 +80,7 @@ export interface Settings {
   library_sort_by: LibrarySortBy;
   check_updates_on_startup: boolean;
   dismissed_update_version: string | null;
+  audio_interruptions: AudioInterruptionSettings;
 }
 
 export interface PronunciationRule {

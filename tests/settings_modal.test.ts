@@ -117,6 +117,11 @@ describe("redesigned settings modal & path 1 update UI", () => {
       tts_language: "en",
       check_updates_on_startup: true,
       dismissed_update_version: null,
+      audio_interruptions: {
+        notifications: "duck",
+        calls_and_alarms: "pause_resume",
+        other_media: "pause_stay",
+      },
       pauses: {
         sentence_ms: 450,
         paragraph_ms: 850,
@@ -297,6 +302,75 @@ describe("redesigned settings modal & path 1 update UI", () => {
         "update_settings",
         expect.objectContaining({
           settings: expect.objectContaining({ check_updates_on_startup: false }),
+        }),
+      );
+    });
+  });
+
+  it("renders Android-only Audio Interruptions controls under General and persists changes", async () => {
+    state.bootstrap = makeBootstrap({ platform: "windows" });
+    renderSettingsModal(host, makeHandlers());
+    expect(host.querySelector("#settings-audio-interruptions")).toBeNull();
+
+    state.bootstrap = makeBootstrap({ platform: "android" });
+    renderSettingsModal(host, makeHandlers());
+    expect(host.querySelector("#settings-audio-interruptions")).not.toBeNull();
+
+    const notifSelect = host.querySelector<HTMLSelectElement>("#set-audio-notif")!;
+    const transientSelect = host.querySelector<HTMLSelectElement>("#set-audio-transient")!;
+    const otherSelect = host.querySelector<HTMLSelectElement>("#set-audio-other-media")!;
+
+    expect(notifSelect.value).toBe("duck");
+    expect(transientSelect.value).toBe("pause_resume");
+    expect(otherSelect.value).toBe("pause_stay");
+
+    notifSelect.value = "pause_resume";
+    notifSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(invokeSpy).toHaveBeenCalledWith(
+        "update_settings",
+        expect.objectContaining({
+          settings: expect.objectContaining({
+            audio_interruptions: {
+              notifications: "pause_resume",
+              calls_and_alarms: "pause_resume",
+              other_media: "pause_stay",
+            },
+          }),
+        }),
+      );
+    });
+
+    transientSelect.value = "pause_stay";
+    transientSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(invokeSpy).toHaveBeenCalledWith(
+        "update_settings",
+        expect.objectContaining({
+          settings: expect.objectContaining({
+            audio_interruptions: {
+              notifications: "pause_resume",
+              calls_and_alarms: "pause_stay",
+              other_media: "pause_stay",
+            },
+          }),
+        }),
+      );
+    });
+
+    otherSelect.value = "keep_playing";
+    otherSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(invokeSpy).toHaveBeenCalledWith(
+        "update_settings",
+        expect.objectContaining({
+          settings: expect.objectContaining({
+            audio_interruptions: {
+              notifications: "pause_resume",
+              calls_and_alarms: "pause_stay",
+              other_media: "keep_playing",
+            },
+          }),
         }),
       );
     });

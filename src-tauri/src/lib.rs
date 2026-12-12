@@ -89,6 +89,7 @@ pub fn run() {
                 Arc::clone(&tts),
                 storage.paths().covers_dir.clone(),
             ));
+            media_keys::sync_android_audio_focus_policy(storage.settings().audio_interruptions);
             tts.attach_media_keys(Arc::clone(&media_keys));
             let sleep_timer = SleepTimer::start(handle.clone(), Arc::clone(&storage), Arc::clone(&tts));
 

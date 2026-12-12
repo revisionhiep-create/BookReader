@@ -148,5 +148,23 @@ describe("verification and CI workflow guardrails", () => {
     expect(mediaKeysRsRaw).toContain('"openExternalUrl"');
     expect(mediaKeysRsRaw).toContain('"(Ljava/lang/String;)V"');
     expect(mainActivityKtRaw).toContain("fun openExternalUrl(urlString: String)");
+
+    expect(mediaKeysRsRaw).toContain('"updateAudioFocusPolicyFromNative"');
+    expect(mediaKeysRsRaw).toContain('"(III)V"');
+    expect(mediaKeysRsRaw).toContain(
+      "Java_com_bookreader_android_BookReaderPlaybackService_nativeSetAudioDucking",
+    );
+    expect(playbackServiceKtRaw).toContain("fun updateAudioFocusPolicyFromNative(");
+    expect(playbackServiceKtRaw).toContain("external fun nativeSetAudioDucking(ducked: Boolean)");
+    expect(playbackServiceKtRaw).toContain(
+      "setOnAudioFocusChangeListener(audioFocusChangeListener, mainHandler)",
+    );
+    expect(playbackServiceKtRaw).toContain("pausedByTransientFocusLoss");
+    expect(playbackServiceKtRaw).toContain("awaitingTransientPauseAck");
+    expect(playbackServiceKtRaw).toContain("pendingAutoResume");
+    expect(playbackServiceKtRaw).toContain("if (currentPaused || currentPlaying)");
+    expect(playbackServiceKtRaw).toContain("focusSuppressedByKeepPlaying");
+    expect(playbackServiceKtRaw).toContain("AudioAttributes.CONTENT_TYPE_MUSIC");
+    expect(playbackServiceKtRaw).toContain("AudioAttributes.CONTENT_TYPE_SPEECH");
   });
 });

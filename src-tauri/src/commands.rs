@@ -569,6 +569,9 @@ pub fn update_settings(state: State<'_, AppState>, settings: Settings) -> Result
     if (prev.volume - saved.volume).abs() > 0.001 {
         state.tts.set_volume(saved.volume);
     }
+    if prev.audio_interruptions != saved.audio_interruptions {
+        crate::media_keys::sync_android_audio_focus_policy(saved.audio_interruptions);
+    }
     let variant_affects_active = prev.qwen_model_variant != saved.qwen_model_variant
         && AppPaths::is_cloned_voice_id(&saved.voice_id);
     if variant_affects_active

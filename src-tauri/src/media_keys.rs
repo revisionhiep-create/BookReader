@@ -1,5 +1,6 @@
 //! OS system media keys integration via `souvlaki` (desktop) and Android MediaSession JNI bridge.
 
+use crate::models::AudioInterruptionSettings;
 use crate::tts::TtsController;
 #[cfg(not(target_os = "android"))]
 use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, PlatformConfig};
@@ -199,6 +200,27 @@ static ANDROID_RESUME_SYNC_NEEDED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(target_os = "android")]
+static ANDROID_POLICY_NOTIFICATIONS: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(0);
+
+#[cfg(target_os = "android")]
+static ANDROID_POLICY_TRANSIENT: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(0);
+
+#[cfg(target_os = "android")]
+static ANDROID_POLICY_OTHER_MEDIA: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(0);
+
+#[cfg(target_os = "android")]
+fn current_android_audio_focus_policy_codes() -> (i32, i32, i32) {
+    (
+        ANDROID_POLICY_NOTIFICATIONS.load(std::sync::atomic::Ordering::Acquire),
+        ANDROID_POLICY_TRANSIENT.load(std::sync::atomic::Ordering::Acquire),
+        ANDROID_POLICY_OTHER_MEDIA.load(std::sync::atomic::Ordering::Acquire),
+    )
+}
+
+#[cfg(target_os = "android")]
 pub struct MediaKeysBridge;
 
 #[cfg(target_os = "android")]
@@ -275,6 +297,8 @@ mod android_jni {
                 }
             }
         }
+        let (n, t, o) = super::current_android_audio_focus_policy_codes();
+        push_audio_focus_policy_with_env(&mut env, n, t, o);
     }
 
     pub fn copy_content_uri_to_cache(uri: &str, dest_dir: &Path) -> Result<PathBuf, String> {
@@ -414,7 +438,7 @@ mod android_jni {
 
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_bookreader_android_BookReaderPlaybackService_nativeBindJvm(
-        env: JNIEnv,
+        mut env: JNIEnv,
         class: JClass,
     ) {
         if let Ok(vm) = env.get_java_vm() {
@@ -422,6 +446,19 @@ mod android_jni {
         }
         if let Ok(global_cls) = env.new_global_ref(class) {
             let _ = PLAYBACK_SERVICE_CLASS.set(global_cls);
+        }
+        let (n, t, o) = super::current_android_audio_focus_policy_codes();
+        push_audio_focus_policy_with_env(&mut env, n, t, o);
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_bookreader_android_BookReaderPlaybackService_nativeSetAudioDucking(
+        _env: JNIEnv,
+        _class: JClass,
+        ducked: jni::sys::jboolean,
+    ) {
+        if let Some(tts) = ANDROID_TTS.get() {
+            tts.set_duck_gain(if ducked != 0 { 0.25 } else { 1.0 });
         }
     }
 
@@ -546,7 +583,55 @@ mod android_jni {
             let _ = env.exception_clear();
         }
     }
+
+    fn push_audio_focus_policy_with_env(
+        env: &mut JNIEnv<'_>,
+        notif: i32,
+        transient_loss: i32,
+        other_media: i32,
+    ) {
+        let Some(cls) = playback_service_class(env) else {
+            return;
+        };
+        let _ = env.call_static_method(
+            cls,
+            "updateAudioFocusPolicyFromNative",
+            "(III)V",
+            &[
+                JValue::Int(notif),
+                JValue::Int(transient_loss),
+                JValue::Int(other_media),
+            ],
+        );
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+    }
+
+    pub fn notify_audio_focus_policy(notif: i32, transient_loss: i32, other_media: i32) {
+        let Some(vm) = JVM.get() else {
+            return;
+        };
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return;
+        };
+        push_audio_focus_policy_with_env(&mut env, notif, transient_loss, other_media);
+    }
 }
+
+#[cfg(target_os = "android")]
+pub fn sync_android_audio_focus_policy(policy: AudioInterruptionSettings) {
+    let n = policy.notification_code();
+    let t = policy.calls_and_alarms_code();
+    let o = policy.other_media_code();
+    ANDROID_POLICY_NOTIFICATIONS.store(n, std::sync::atomic::Ordering::Release);
+    ANDROID_POLICY_TRANSIENT.store(t, std::sync::atomic::Ordering::Release);
+    ANDROID_POLICY_OTHER_MEDIA.store(o, std::sync::atomic::Ordering::Release);
+    android_jni::notify_audio_focus_policy(n, t, o);
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn sync_android_audio_focus_policy(_policy: AudioInterruptionSettings) {}
 
 #[cfg(target_os = "android")]
 pub fn sync_android_playback_status(playing: bool, paused: bool) {

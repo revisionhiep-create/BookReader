@@ -273,6 +273,7 @@ struct AudioShared {
     generation: AtomicU64,
     resume_epoch: AtomicU64,
     volume_bits: AtomicU32,
+    duck_gain_bits: AtomicU32,
     speed_bits: AtomicU32,
     device_sample_rate: AtomicU32,
     output_ready: AtomicBool,
@@ -292,6 +293,15 @@ fn sanitize_speed(speed: f32) -> f32 {
 fn sanitize_volume(volume: f32) -> f32 {
     if volume.is_finite() {
         volume.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn sanitize_duck_gain(gain: f32) -> f32 {
+    if gain.is_finite() {
+        gain.clamp(0.0, 1.0)
     } else {
         1.0
     }
@@ -321,6 +331,7 @@ impl AudioOutput {
             generation: AtomicU64::new(1),
             resume_epoch: AtomicU64::new(0),
             volume_bits: AtomicU32::new(sanitize_volume(initial_volume).to_bits()),
+            duck_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
             speed_bits: AtomicU32::new(sanitize_speed(initial_speed).to_bits()),
             device_sample_rate: AtomicU32::new(48_000),
             output_ready: AtomicBool::new(false),
@@ -360,6 +371,7 @@ impl AudioOutput {
                 generation: AtomicU64::new(1),
                 resume_epoch: AtomicU64::new(0),
                 volume_bits: AtomicU32::new(sanitize_volume(initial_volume).to_bits()),
+                duck_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
                 speed_bits: AtomicU32::new(sanitize_speed(initial_speed).to_bits()),
                 device_sample_rate: AtomicU32::new(48_000),
                 output_ready: AtomicBool::new(false),
@@ -442,6 +454,13 @@ impl AudioOutput {
         self.shared
             .volume_bits
             .store(sanitize_volume(volume).to_bits(), Ordering::Release);
+    }
+
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn set_duck_gain(&self, gain: f32) {
+        self.shared
+            .duck_gain_bits
+            .store(sanitize_duck_gain(gain).to_bits(), Ordering::Release);
     }
 
     /// Updates playback speed and live-stretches currently buffered speech smoothly.
@@ -722,7 +741,8 @@ fn fill_output_buffer<T>(
         return;
     }
 
-    let volume = f32::from_bits(shared.volume_bits.load(Ordering::Acquire));
+    let volume = f32::from_bits(shared.volume_bits.load(Ordering::Acquire))
+        * f32::from_bits(shared.duck_gain_bits.load(Ordering::Acquire));
     let active_gen = shared.generation.load(Ordering::Acquire);
 
     let Ok(mut state) = shared.state.try_lock() else {
@@ -1014,5 +1034,25 @@ mod tests {
         let epoch_before = out.shared.resume_epoch.load(Ordering::Acquire);
         out.set_paused(false);
         assert!(out.shared.resume_epoch.load(Ordering::Acquire) > epoch_before);
+    }
+
+    #[test]
+    fn duck_gain_scales_output_without_mutating_user_volume() {
+        let out = AudioOutput::new_headless(1.0, 0.8);
+        let seg_gen = out.generation();
+        out.enqueue_speech(seg_gen, 0, false, vec![0.5; 2_400], 0, Vec::new());
+        out.set_paused(false);
+
+        let mut buf = vec![0.0_f32; 8 * 2];
+        fill_output_buffer(&mut buf, 2, 0.5, 0.01, &out.shared);
+        assert!((buf[0] - 0.4).abs() < 1e-4);
+
+        out.set_duck_gain(0.25);
+        fill_output_buffer(&mut buf, 2, 0.5, 0.01, &out.shared);
+        assert!((buf[0] - 0.1).abs() < 1e-4);
+
+        out.set_duck_gain(f32::NAN);
+        fill_output_buffer(&mut buf, 2, 0.5, 0.01, &out.shared);
+        assert!((buf[0] - 0.4).abs() < 1e-4);
     }
 }

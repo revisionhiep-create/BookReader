@@ -446,6 +446,11 @@ impl TtsController {
         self.audio.set_volume(volume);
     }
 
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn set_duck_gain(&self, gain: f32) {
+        self.audio.set_duck_gain(gain);
+    }
+
     pub fn current_state_event(&self) -> TtsStateEvent {
         let snap = self.audio.snapshot();
         self.build_state_event(&snap, true)
