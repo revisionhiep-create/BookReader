@@ -10,7 +10,7 @@ No Python runtime, account, or cloud TTS API is required — models and voices d
 
 ## Demo Video
 
-[![BookReader Demo Video](docs/demo-thumbnail-v2.png)](https://www.youtube.com/watch?v=ctOemeSef_c)
+[![BookReader Demo Video](https://img.youtube.com/vi/ctOemeSef_c/maxresdefault.jpg)](https://www.youtube.com/watch?v=ctOemeSef_c)
 
 Watch the demo on YouTube: **https://www.youtube.com/watch?v=ctOemeSef_c**
 
